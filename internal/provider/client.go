@@ -1,0 +1,173 @@
+// Package provider calls the service provider's signed internal API.
+package provider
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"time"
+
+	"gitee.com/qiuxsgit/wx-component-pro-common/accesskey"
+)
+
+var (
+	ErrSession         = errors.New("provider: session expired")
+	ErrForbidden       = errors.New("provider: account unavailable")
+	ErrUnavailable     = errors.New("provider: temporarily unavailable")
+	ErrInvalidIdentity = errors.New("provider: invalid WeChat identity")
+)
+
+type Client struct {
+	base   string
+	signer *accesskey.Signer
+	http   *http.Client
+}
+
+type Account struct {
+	AppID string `json:"appid"`
+	Name  string `json:"name"`
+	Type  string `json:"type"`
+}
+
+type Operator struct {
+	OperatorID    string    `json:"operator_id"`
+	SessionMaxAge int       `json:"session_max_age,omitempty"`
+	Binding       string    `json:"binding,omitempty"`
+	CanManageKeys bool      `json:"can_manage_keys"`
+	Accounts      []Account `json:"accounts"`
+}
+
+type scope struct {
+	TenantID   string `json:"tenant_id"`
+	AppID      string `json:"appid"`
+	Capability string `json:"capability,omitempty"`
+	Binding    string `json:"binding,omitempty"`
+}
+
+func New(base, key, secret string) (*Client, error) {
+	u, err := url.Parse(base)
+	if err != nil || u.Hostname() == "" || u.User != nil || base != u.Scheme+"://"+u.Host {
+		return nil, errors.New("PROVIDER_URL must be an HTTPS origin (loopback HTTP is allowed)")
+	}
+	loopback := u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1"
+	if u.Scheme != "https" && (u.Scheme != "http" || !loopback) {
+		return nil, errors.New("PROVIDER_URL must be an HTTPS origin (loopback HTTP is allowed)")
+	}
+	if !regexp.MustCompile(`^ak_[A-Za-z0-9_-]{1,29}$`).MatchString(key) || secret == "" {
+		return nil, errors.New("invalid provider service credentials")
+	}
+	return &Client{base: base, signer: accesskey.NewSigner(key, secret), http: &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}, nil
+}
+
+func (c *Client) Session(ctx context.Context, tid, appID, session string) (Operator, error) {
+	var result Operator
+	if session == "" {
+		return result, ErrSession
+	}
+	err := c.call(ctx, "session", struct {
+		scope
+		Session string `json:"session"`
+	}{scope: scope{TenantID: tid, AppID: appID}, Session: session}, &result)
+	if err == nil && result.OperatorID == "" {
+		return Operator{}, ErrUnavailable
+	}
+	return result, err
+}
+
+type Authorization struct {
+	ComponentAppID string `json:"component_appid"`
+	Binding        string `json:"binding"`
+}
+
+func (c *Client) Account(ctx context.Context, tid, appID, capability, binding string) (Authorization, error) {
+	var result Authorization
+	err := c.call(ctx, "account", scope{tid, appID, capability, binding}, &result)
+	if err == nil && (result.ComponentAppID == "" || result.Binding == "" || binding != "" && binding != result.Binding) {
+		err = ErrUnavailable
+	}
+	return result, err
+}
+
+func (c *Client) Token(ctx context.Context, tid, appID, binding string) (string, error) {
+	var result struct {
+		AccessToken string `json:"access_token"`
+	}
+	err := c.call(ctx, "authorizer-token", scope{tid, appID, "jssdk", binding}, &result)
+	if err == nil && result.AccessToken == "" {
+		err = ErrUnavailable
+	}
+	return result.AccessToken, err
+}
+
+type Identity struct {
+	OpenID  string  `json:"openid"`
+	UnionID *string `json:"unionid"`
+}
+
+func (c *Client) ExchangeOAuth(ctx context.Context, tid, appID, code, binding string) (Identity, error) {
+	var result Identity
+	err := c.call(ctx, "oauth-exchange", struct {
+		scope
+		Code string `json:"code"`
+	}{scope: scope{TenantID: tid, AppID: appID, Binding: binding}, Code: code}, &result)
+	if err == nil && result.OpenID == "" {
+		err = ErrInvalidIdentity
+	}
+	return result, err
+}
+
+func (c *Client) call(ctx context.Context, endpoint string, input, output any) error {
+	budget := 5 * time.Second
+	if endpoint == "oauth-exchange" {
+		budget = 34 * time.Second // Up to three bounded WeChat calls, including an explicit token rejection retry.
+	}
+	ctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	body, err := json.Marshal(input)
+	if err != nil {
+		return ErrUnavailable
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/api/v1/internal/oa/"+endpoint, bytes.NewReader(body))
+	if err != nil {
+		return ErrUnavailable
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if err := c.signer.Sign(req, body); err != nil {
+		return ErrUnavailable
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return ErrUnavailable
+	}
+	defer resp.Body.Close() //nolint:errcheck // read-only response body
+	if resp.StatusCode != http.StatusOK {
+		return ErrUnavailable
+	}
+	var envelope struct {
+		Code    int             `json:"code"`
+		SubCode int             `json:"subCode"`
+		Data    json.RawMessage `json:"data"`
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&envelope) != nil {
+		return ErrUnavailable
+	}
+	switch {
+	case endpoint == "session" && envelope.Code == 401 && envelope.SubCode == 40101:
+		return ErrSession
+	case endpoint == "oauth-exchange" && envelope.Code == 502 && envelope.SubCode == 50201:
+		return ErrInvalidIdentity
+	case envelope.Code == 403 || envelope.Code == 404:
+		return ErrForbidden
+	case envelope.Code != 200 || json.Unmarshal(envelope.Data, output) != nil:
+		return ErrUnavailable
+	default:
+		return nil
+	}
+}

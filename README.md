@@ -12,4 +12,19 @@
 
 双方通过 HTTP 直连。服务商配置公众号服务地址，公众号服务配置服务商地址。两个方向都用 `accessKey` 和 `accessSecret` 鉴权。涉及用户的操作还需向服务商核验会话凭证和权限。详见工作区 `docs/oa-integration.md`。
 
-当前仅完成仓库初始化。上述功能仍在 `wx-component-pro-server` 运行。迁移入口见工作区 `docs/code-map/oa.md`，开发约定见 [CLAUDE.md](CLAUDE.md)。
+首版已实现运营会话核验、开放接口访问密钥、微信网页授权及身份兑换、JS-SDK 签名。表中的历史运营功能仍在服务商运行。详见工作区 `docs/oa-deployment.md` 与 `docs/oa-web-authorization.md`。
+
+## 本地开发
+
+Go 1.25.7+。初始化 `sqls/init.sql`，从 `.env.example` 配置独立 MySQL 和 Redis，通过环境变量启动（例如 `set -a; source .env; set +a`）。不配服务商凭据时只提供 `/health`；启用密钥管理及开放接口时，须同时配置 `OA_ENCRYPTION_KEY` 和 `OA_AUTH_ORIGIN`。公共 Go 模块固定版本未发布时，用父仓文档的本地 Go workspace 联编，不写 `replace` 入库。
+
+```sh
+go run ./cmd/server
+gofmt -l .
+go vet ./...
+golangci-lint run
+go test ./...
+go build ./...
+```
+
+集成测试使用已执行初始化 SQL 的一次性 MySQL/Redis，设置 `OA_TEST_MYSQL_DSN`（含 `parseTime=true`）和 `OA_TEST_REDIS_ADDR`，随后运行 `go test -race -tags integration ./...`；测试不请求真实微信。
