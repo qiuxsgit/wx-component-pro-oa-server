@@ -151,6 +151,39 @@ func (c *Client) ExchangeOAuth(ctx context.Context, tid, appID, code, binding st
 	return result, err
 }
 
+// Operation binds the original workspace request to the verified OA account.
+type Operation struct {
+	TenantID string            `json:"tenant_id"`
+	AppID    string            `json:"appid"`
+	Binding  string            `json:"binding"`
+	Session  string            `json:"session"`
+	Method   string            `json:"method"`
+	Path     string            `json:"path"`
+	Headers  map[string]string `json:"headers"`
+	Body     []byte            `json:"body"`
+}
+
+// Operate returns the response stream, including partial media and AI events.
+func (c *Client) Operate(ctx context.Context, op Operation) (*http.Response, error) {
+	return c.signedPost(ctx, "operations", op)
+}
+
+func (c *Client) signedPost(ctx context.Context, endpoint string, input any) (*http.Response, error) {
+	body, err := json.Marshal(input)
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/api/v1/internal/oa/"+endpoint, bytes.NewReader(body))
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if err := c.signer.Sign(req, body); err != nil {
+		return nil, ErrUnavailable
+	}
+	return c.http.Do(req)
+}
+
 func (c *Client) call(ctx context.Context, endpoint string, input, output any) error {
 	budget := 5 * time.Second
 	if endpoint == "oauth-exchange" {
@@ -158,19 +191,7 @@ func (c *Client) call(ctx context.Context, endpoint string, input, output any) e
 	}
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	body, err := json.Marshal(input)
-	if err != nil {
-		return ErrUnavailable
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/api/v1/internal/oa/"+endpoint, bytes.NewReader(body))
-	if err != nil {
-		return ErrUnavailable
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if err := c.signer.Sign(req, body); err != nil {
-		return ErrUnavailable
-	}
-	resp, err := c.http.Do(req)
+	resp, err := c.signedPost(ctx, endpoint, input)
 	if err != nil {
 		return ErrUnavailable
 	}

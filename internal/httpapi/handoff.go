@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -83,6 +84,9 @@ func RegisterConsole(r *gin.Engine, p ConsoleProvider, authOrigin string) *gin.R
 		tid, app := c.Query("tid"), c.Query("appid")
 		if validTarget(tid, app, "overview") {
 			origin += "/tenants/" + tid + "/authorizers/" + app
+			if c.Query("page") == "dispatch" {
+				origin += "/dispatch"
+			}
 		}
 		c.Redirect(http.StatusFound, origin)
 	})
@@ -92,8 +96,48 @@ func RegisterConsole(r *gin.Engine, p ConsoleProvider, authOrigin string) *gin.R
 func randomHex() string { var buf [32]byte; rand.Read(buf[:]); return hex.EncodeToString(buf[:]) }
 
 func validTarget(tid, app, page string) bool {
-	id, err := strconv.ParseInt(tid, 10, 64)
-	return err == nil && id > 0 && strconv.FormatInt(id, 10) == tid && appIDPattern.MatchString(app) && (page == "overview" || page == "docs" || page == "access-keys")
+	switch page {
+	case "overview", "docs", "access-keys", "content", "menu", "auto-reply", "editor":
+		return positiveID(tid) && appIDPattern.MatchString(app)
+	}
+	return false
+}
+
+func positiveID(raw string) bool {
+	id, err := strconv.ParseInt(raw, 10, 64)
+	return err == nil && id > 0 && strconv.FormatInt(id, 10) == raw
+}
+
+var mediaIDPattern = regexp.MustCompile("^[a-zA-Z0-9_-]{1,256}$")
+
+// Only preserve the selected content tab, publication or draft. No arbitrary redirect parameters.
+func operationQuery(page, raw string) (string, bool) {
+	if raw == "" {
+		return "", true
+	}
+	q, err := url.ParseQuery(strings.TrimPrefix(raw, "?"))
+	if err != nil || !strings.HasPrefix(raw, "?") {
+		return "", false
+	}
+	for _, values := range q {
+		if len(values) != 1 {
+			return "", false
+		}
+	}
+	switch page {
+	case "content":
+		switch q.Get("view") {
+		case "drafts", "wechat-drafts", "materials", "records":
+			if len(q) == 1 || len(q) == 2 && q.Get("view") == "records" && positiveID(q.Get("job")) {
+				return "&" + q.Encode(), true
+			}
+		}
+	case "editor":
+		if len(q) == 1 && (positiveID(q.Get("draft_id")) || mediaIDPattern.MatchString(q.Get("media_id"))) {
+			return "&" + q.Encode(), true
+		}
+	}
+	return "", false
 }
 
 func setHostCookie(c *gin.Context, name, value string, maxAge int) {
@@ -133,7 +177,7 @@ func (o Origins) complete(c *gin.Context, p ConsoleProvider) {
 	}
 	req := c.Request
 	req.Body = http.MaxBytesReader(c.Writer, req.Body, 1024)
-	if req.URL.RawQuery != "" || req.URL.ForceQuery || c.ContentType() != "application/x-www-form-urlencoded" || req.ParseForm() != nil || len(req.PostForm) != 2 || len(req.PostForm["code"]) != 1 || len(req.PostForm["state"]) != 1 {
+	if req.URL.RawQuery != "" || req.URL.ForceQuery || c.ContentType() != "application/x-www-form-urlencoded" || req.ParseForm() != nil || len(req.PostForm) != 2+len(req.PostForm["query"]) || len(req.PostForm["query"]) > 1 || len(req.PostForm["code"]) != 1 || len(req.PostForm["state"]) != 1 {
 		c.String(400, "无效的登录请求。")
 		return
 	}
@@ -155,6 +199,11 @@ func (o Origins) complete(c *gin.Context, p ConsoleProvider) {
 		return
 	}
 	in := provider.Handoff{TenantID: parts[1], AppID: parts[2], Page: parts[3], State: state, Verifier: parts[0], Code: code}
+	query, ok := operationQuery(in.Page, req.PostForm.Get("query"))
+	if !ok {
+		c.String(400, "无效的公众号页面参数。")
+		return
+	}
 	ref, err := p.Redeem(req.Context(), in)
 	switch {
 	case errors.Is(err, provider.ErrSession):
@@ -172,5 +221,5 @@ func (o Origins) complete(c *gin.Context, p ConsoleProvider) {
 	if in.Page != "overview" {
 		path += "/" + in.Page
 	}
-	c.Redirect(http.StatusSeeOther, path+"?oa_handoff=1")
+	c.Redirect(http.StatusSeeOther, path+"?oa_handoff=1"+query)
 }

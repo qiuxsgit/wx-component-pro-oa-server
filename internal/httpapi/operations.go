@@ -1,0 +1,113 @@
+package httpapi
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"path"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/provider"
+)
+
+var projectRead = regexp.MustCompile(`^/projects(/[1-9][0-9]*/nodes(/[1-9][0-9]*)?)?$`)
+
+// The provider rechecks the binding, membership and each business permission.
+func operationAllowed(op provider.Operation) bool {
+	base := "/tenants/" + op.TenantID
+	if path.Clean(op.Path) != op.Path || strings.ContainsAny(op.Path, "?#%\\") {
+		return false
+	}
+	if op.Method == http.MethodGet {
+		if op.Path == base {
+			return true
+		}
+		if rel, ok := strings.CutPrefix(op.Path, base); ok {
+			switch rel {
+			case "/authorizers", "/ai-credits/balance", "/ai-credits/ledger":
+				return true
+			}
+			if projectRead.MatchString(rel) {
+				return true
+			}
+		}
+	}
+	rel, ok := strings.CutPrefix(op.Path, base+"/authorizers/"+op.AppID)
+	if !ok {
+		return false
+	}
+	return op.Method == http.MethodGet && (rel == "" || rel == "/endpoint") ||
+		strings.HasPrefix(rel, "/content/") || strings.HasPrefix(rel, "/menu/") ||
+		rel == "/auto-reply" || rel == "/auto-reply/match"
+}
+
+func RegisterOperations(g *gin.RouterGroup, client *provider.Client) {
+	handle := func(c *gin.Context) {
+		op := provider.Operation{
+			TenantID: c.Param("tid"), AppID: c.Param("appid"), Binding: Operator(c).Binding,
+			Session: c.GetString("oa.session"), Method: c.Request.Method, Path: c.Param("path"),
+			Headers: make(map[string]string),
+		}
+		if op.Binding == "" || !operationAllowed(op) || op.Method != http.MethodGet && c.GetHeader("X-Workspace-Request") != "1" {
+			c.JSON(http.StatusForbidden, gin.H{"error": "access_denied"})
+			return
+		}
+		if q := c.Request.URL.RawQuery; q != "" {
+			op.Path += "?" + q
+		}
+		for _, h := range []string{"Accept", "Content-Type", "Range", "X-AI-Reasoning", "X-AI-Credits", "X-AI-Run-ID"} {
+			if v := c.GetHeader(h); v != "" {
+				op.Headers[h] = v
+			}
+		}
+		var err error
+		if op.Method != http.MethodGet {
+			op.Body, err = io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 12<<20))
+			if err != nil {
+				c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "invalid_body"})
+				return
+			}
+		}
+		// Keep long-running generation and publishing requests independent of the short OAuth timeout.
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Minute)
+		defer cancel()
+		_ = http.NewResponseController(c.Writer).SetWriteDeadline(time.Now().Add(10 * time.Minute))
+		resp, err := client.Operate(ctx, op)
+		if err != nil {
+			c.JSON(http.StatusBadGateway, gin.H{"error": "operation_unavailable"})
+			return
+		}
+		defer resp.Body.Close() //nolint:errcheck // Read-only response.
+		for _, h := range []string{"Content-Type", "Content-Range", "Accept-Ranges", "Content-Disposition", "Last-Modified"} {
+			if v := resp.Header.Get(h); v != "" {
+				c.Header(h, v)
+			}
+		}
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Status(resp.StatusCode)
+		var out io.Writer = c.Writer
+		kind := resp.Header.Get("Content-Type")
+		if strings.HasPrefix(kind, "text/event-stream") || strings.HasPrefix(kind, "application/x-ndjson") {
+			c.Header("X-Accel-Buffering", "no")
+			out = eventWriter{c.Writer}
+		}
+		if _, err := io.Copy(out, resp.Body); err != nil {
+			c.Abort()
+		}
+	}
+	for _, method := range []string{"GET", "POST", "PATCH", "PUT", "DELETE"} {
+		g.Handle(method, "/operations/*path", handle)
+	}
+}
+
+type eventWriter struct{ w gin.ResponseWriter }
+
+func (s eventWriter) Write(p []byte) (int, error) {
+	n, err := s.w.Write(p)
+	s.w.Flush()
+	return n, err
+}

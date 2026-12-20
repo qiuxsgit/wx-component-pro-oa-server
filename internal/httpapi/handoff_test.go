@@ -148,3 +148,30 @@ func TestConsoleChangesWithoutRestart(t *testing.T) {
 	p.origins.OA = ""
 	get("next.example.com", 404)
 }
+
+func TestOperationTargets(t *testing.T) {
+	for _, page := range []string{"content", "editor", "menu", "auto-reply"} {
+		if !validTarget("42", "wx_a", page) {
+			t.Errorf("missing %s", page)
+		}
+	}
+	for _, tc := range []struct {
+		page, query string
+		ok          bool
+	}{
+		{"content", "?view=records&job=123", true},
+		{"content", "?view=materials", true},
+		{"content", "?job=55", false},
+		{"content", "?view=materials&view=records", false},
+		{"editor", "?draft_id=9223372036854775807", true},
+		{"editor", "?media_id=abc-1_Z", true},
+		{"editor", "?draft_id=1&media_id=foo", false},
+		{"editor", "?draft_id=9223372036854775808", false},
+		{"editor", "?next=https://example.com", false},
+		{"docs", "?oa_handoff=1", false},
+	} {
+		if _, ok := operationQuery(tc.page, tc.query); ok != tc.ok {
+			t.Errorf("wrong query result %q", tc.query)
+		}
+	}
+}
