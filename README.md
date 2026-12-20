@@ -14,6 +14,8 @@
 
 首版已实现运营会话核验、开放接口访问密钥、微信网页授权及身份兑换、JS-SDK 签名。表中的历史运营功能仍在服务商运行。详见工作区 `docs/oa-deployment.md` 与 `docs/oa-web-authorization.md`。
 
+独立工作台的两个地址在服务商「平台设置 → 系统设置」中维护，OA 按请求通过签名接口读取同站的两个 HTTPS 来源。通过主机限定的 OA Cookie 和签名服务接口交接会话。`OA_AUTH_ORIGIN` 仍仅用于微信网页授权。
+
 ## 本地开发
 
 Go 1.25.7+。初始化 `sqls/init.sql`，从 `.env.example` 配置独立 MySQL 和 Redis，通过环境变量启动（例如 `set -a; source .env; set +a`）。不配服务商凭据时只提供 `/health`；启用密钥管理及开放接口时，须同时配置 `OA_ENCRYPTION_KEY` 和 `OA_AUTH_ORIGIN`。公共 Go 模块固定版本未发布时，用父仓文档的本地 Go workspace 联编，不写 `replace` 入库。

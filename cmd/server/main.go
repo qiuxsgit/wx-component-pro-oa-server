@@ -72,7 +72,7 @@ func run(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		operators := httpapi.RegisterOperator(handler, client)
+		operators := httpapi.RegisterConsole(handler, client, origin)
 		if master != "" {
 			box, err := secretbox.New(master)
 			if err != nil {

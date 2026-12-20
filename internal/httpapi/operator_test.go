@@ -22,7 +22,7 @@ func TestOperatorCookieRenewal(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			engine := New(func(context.Context) error { return nil })
-			RegisterOperator(engine, testSessions{tc.err})
+			operatorRoutes(engine.Group("/api/oa/v1", noStore), testSessions{tc.err})
 			request := httptest.NewRequest(http.MethodGet, "/api/oa/v1/tenants/42/authorizers/wx1/context", nil)
 			request.AddCookie(&http.Cookie{Name: sessionCookie, Value: "test-only-session"})
 			w := httptest.NewRecorder()

@@ -1,0 +1,150 @@
+package httpapi
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/provider"
+)
+
+func (p *handoffPlatform) ConsoleOrigins(context.Context) (string, string, error) {
+	return p.origins.Console, p.origins.OA, p.err
+}
+
+type handoffPlatform struct {
+	origins Origins
+	testSessions
+	challenge string
+	calls     int
+}
+
+func (p *handoffPlatform) Redeem(_ context.Context, in provider.Handoff) (provider.Reference, error) {
+	p.calls++
+	if in.TenantID != "42" || in.AppID != "wx_a" || in.Page != "docs" || fmt.Sprintf("%x", sha256.Sum256([]byte(in.Verifier))) != p.challenge {
+		return provider.Reference{}, provider.ErrForbidden
+	}
+	return provider.Reference{Session: strings.Repeat("f", 64), MaxAge: 3600}, nil
+}
+func TestHandoff(t *testing.T) {
+	const console = "https://console.example.com"
+	const oa = "https://oa.example.com"
+	p := new(handoffPlatform)
+	r := New(func(context.Context) error { return nil })
+	origins, err := NewOrigins(console, oa)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.origins = origins
+	RegisterConsole(r, p, "")
+	start := func() (*http.Cookie, url.Values) {
+		req := httptest.NewRequest("GET", oa+"/api/oa/v1/handoff/start?tid=42&appid=wx_a&page=docs", nil)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		loc, err := w.Result().Location()
+		if w.Code != 303 || err != nil || loc.Scheme+"://"+loc.Host+loc.Path != console+"/oa-entry" || len(w.Result().Cookies()) != 1 {
+			t.Fatalf("start %d", w.Code)
+		}
+		cookie := w.Result().Cookies()[0]
+		if !cookie.HttpOnly || !cookie.Secure || cookie.Domain != "" || !strings.HasPrefix(cookie.Name, "__Host-") || strings.Contains(loc.String(), cookie.Value) {
+			t.Fatal("browser binding exposed")
+		}
+		return cookie, loc.Query()
+	}
+	a, q := start()
+	b, _ := start()
+	if a.Name == b.Name {
+		t.Fatal("tabs share state")
+	}
+	p.challenge = q.Get("challenge")
+	complete := func(from string, ck *http.Cookie, want int) *httptest.ResponseRecorder {
+		v := url.Values{"state": {q.Get("state")}, "code": {strings.Repeat("a", 64)}}
+		req := httptest.NewRequest("POST", oa+"/api/oa/v1/handoff/complete", strings.NewReader(v.Encode()))
+		req.AddCookie(ck)
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Origin", from)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Fatalf("complete %d want %d", w.Code, want)
+		}
+		return w
+	}
+	complete("https://other.example.com", a, 403)
+	complete(console, b, 400)
+	if p.calls != 0 {
+		t.Fatal("invalid callback reached provider")
+	}
+	w := complete(console, a, 303)
+	if w.Header().Get("Location") != "/tenants/42/authorizers/wx_a/docs?oa_handoff=1" || p.calls != 1 {
+		t.Fatal("wrong target")
+	}
+	var ref *http.Cookie
+	for _, ck := range w.Result().Cookies() {
+		if ck.Name == "__Host-wxcp_oa_session" {
+			ref = ck
+		}
+	}
+	if ref == nil || ref.Domain != "" || !ref.HttpOnly || !ref.Secure || ref.MaxAge != 3600 {
+		t.Fatal("wrong cookie")
+	}
+	for _, tc := range []struct {
+		cookie *http.Cookie
+		want   int
+	}{{ref, 200}, {&http.Cookie{Name: sessionCookie, Value: "console"}, 401}} {
+		req := httptest.NewRequest("GET", oa+"/api/oa/v1/tenants/42/authorizers/wx_a/context", nil)
+		req.AddCookie(tc.cookie)
+		w = httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != tc.want {
+			t.Fatalf("operator %d", w.Code)
+		}
+	}
+}
+func TestHandoffOrigins(t *testing.T) {
+	for _, other := range []string{"", "https://a.example.com", "https://b.example.net", "http://b.example.com", "https://b.example.com/"} {
+		if _, err := NewOrigins("https://a.example.com", other); err == nil {
+			t.Fatalf("accepted %q", other)
+		}
+	}
+}
+
+func TestLiveOrigins(t *testing.T) {
+	p := new(handoffPlatform)
+	r := New(func(context.Context) error { return nil })
+	p.origins = Origins{Console: "https://console.example.com", OA: "https://oa.example.com"}
+	RegisterConsole(r, p, "")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("GET", "https://oa.example.com/api/oa/v1/handoff/console?tid=42&appid=wx_a", nil))
+	if w.Code != 302 || w.Header().Get("Location") != "https://console.example.com/tenants/42/authorizers/wx_a" {
+		t.Fatalf("return: %d %s", w.Code, w.Header().Get("Location"))
+	}
+}
+
+func TestConsoleChangesWithoutRestart(t *testing.T) {
+	p := &handoffPlatform{origins: Origins{Console: "https://console.example.com", OA: "https://oa.example.com"}}
+	r := New(func(context.Context) error { return nil })
+	RegisterConsole(r, p, "https://auth.example.com")
+	get := func(host string, want int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", "https://"+host+"/api/oa/v1/handoff/start?tid=42&appid=wx_a&page=docs", nil))
+		if w.Code != want || want == 303 && !strings.HasPrefix(w.Header().Get("Location"), p.origins.Console+"/oa-entry?") {
+			t.Fatalf("got %d want %d", w.Code, want)
+		}
+	}
+	get("oa.example.com", 303)
+	p.origins = Origins{Console: "https://new.example.com", OA: "https://next.example.com"}
+	get("oa.example.com", 403)
+	get("next.example.com", 303)
+	p.err = provider.ErrUnavailable
+	get("next.example.com", 503)
+	p.err = nil
+	p.origins.OA = ""
+	get("next.example.com", 404)
+}

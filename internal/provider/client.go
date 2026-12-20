@@ -28,6 +28,34 @@ type Client struct {
 	http   *http.Client
 }
 
+func (c *Client) ConsoleOrigins(ctx context.Context) (string, string, error) {
+	var result struct {
+		Console string `json:"console_origin"`
+		OA      string `json:"oa_console_origin"`
+	}
+	err := c.call(ctx, "origins", struct{}{}, &result)
+	return result.Console, result.OA, err
+}
+
+type Handoff struct {
+	TenantID string `json:"tenant_id"`
+	AppID    string `json:"appid"`
+	Page     string `json:"page"`
+	State    string `json:"state"`
+	Verifier string `json:"verifier"`
+	Code     string `json:"code"`
+}
+type Reference struct {
+	Session string `json:"session"`
+	MaxAge  int    `json:"session_max_age"`
+}
+
+func (c *Client) Redeem(ctx context.Context, in Handoff) (Reference, error) {
+	var ref Reference
+	err := c.call(ctx, "handoff", in, &ref)
+	return ref, err
+}
+
 type Account struct {
 	AppID string `json:"appid"`
 	Name  string `json:"name"`
@@ -159,7 +187,7 @@ func (c *Client) call(ctx context.Context, endpoint string, input, output any) e
 		return ErrUnavailable
 	}
 	switch {
-	case endpoint == "session" && envelope.Code == 401 && envelope.SubCode == 40101:
+	case (endpoint == "session" || endpoint == "handoff") && envelope.Code == 401 && envelope.SubCode == 40101:
 		return ErrSession
 	case endpoint == "oauth-exchange" && envelope.Code == 502 && envelope.SubCode == 50201:
 		return ErrInvalidIdentity

@@ -47,13 +47,8 @@ func RegisterKeys(g *gin.RouterGroup, keys *openkey.Service, p *provider.Client)
 				return
 			}
 			binding = authorization.Binding
-			cookie, err := c.Request.Cookie(sessionCookie)
-			if err != nil {
-				c.JSON(http.StatusUnauthorized, gin.H{"error": "session_expired"})
-				return
-			}
 			// Recheck the actor after reading the body and any slow provider lookup.
-			operator, err := p.Session(ctx, tid, appID, cookie.Value)
+			operator, err := p.Session(ctx, tid, appID, c.GetString("oa.session"))
 			if err != nil {
 				keyError(c, err)
 				return
