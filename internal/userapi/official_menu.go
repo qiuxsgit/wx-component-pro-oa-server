@@ -115,6 +115,10 @@ func menuError(c *gin.Context, err error) {
 	case errors.Is(err, provider.ErrForbidden), errors.Is(err, provider.ErrSession), errors.Is(err, provider.ErrUnavailable):
 		fail(c, err)
 	case errors.As(err, &api):
+		if api.ErrCode == 61004 {
+			contentError(c, err)
+			return
+		}
 		// 微信错误原文可能回显 OpenID 或凭据。
 		if wxopen.IsTokenInvalid(err) || api.ErrCode == 48001 || api.ErrCode == 48004 || api.ErrCode == 61007 {
 			httpx.ErrorL(c, http.StatusForbidden, "微信未授予对应能力，请检查公众号权限或重新授权")

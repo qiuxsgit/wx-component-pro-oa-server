@@ -313,6 +313,10 @@ func contentError(c *gin.Context, err error) {
 	case errors.Is(err, provider.ErrForbidden), errors.Is(err, provider.ErrSession), errors.Is(err, provider.ErrUnavailable):
 		fail(c, err)
 	case errors.As(err, &wechat):
+		if wechat.ErrCode == 61004 {
+			httpx.ErrorL(c, http.StatusBadGateway, "微信拒绝了服务器的出口 IP（61004）。请联系平台管理员更新微信开放平台的 IP 白名单。")
+			return
+		}
 		if wxopen.IsTokenInvalid(err) || wechat.ErrCode == 48001 || wechat.ErrCode == 48004 || wechat.ErrCode == 61007 || wechat.ErrCode == 45028 {
 			httpx.ErrorL(c, http.StatusForbidden, "微信未授予对应能力，请检查公众号权限或重新授权")
 			return

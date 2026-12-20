@@ -125,11 +125,11 @@ func retryOfficial[T any](ctx context.Context, s *Service, appID string, publish
 		return result, err
 	}
 	if refreshErr := s.Tokens.Invalidate(ctx, appID); refreshErr != nil {
-		return result, err
+		return result, refreshErr
 	}
 	fresh, refreshErr := s.token(ctx, appID, publish)
 	if refreshErr != nil {
-		return result, err
+		return result, refreshErr
 	}
 	return call(fresh)
 }

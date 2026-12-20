@@ -16,6 +16,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/officialmenu"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/officialreply"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/provider"
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/pkg/wxopen"
 	"github.com/gin-gonic/gin"
 )
 
@@ -144,5 +145,28 @@ func TestOfficialMenuScope(t *testing.T) {
 	a.Client, a.Session, a.Permissions = client, "sid", []string{permMenuManage}
 	if got := request(t, router, a, "POST", base+"save", "{}", true); got.SubCode != 40301 {
 		t.Fatalf("permission revoked before lock: %+v", got)
+	}
+}
+
+func TestWeChatIPDenied(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"code":502,"subCode":50202,"message":"private backend details"}`)
+	}))
+	defer server.Close()
+	client, err := provider.New(server.URL, "ak_test", "test-only")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Token(t.Context(), "1", "wx_a", "binding")
+	for _, report := range []func(*gin.Context, error){contentError, menuError} {
+		for _, cause := range []error{err, &wxopen.APIError{ErrCode: 61004, ErrMsg: "private upstream details"}} {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest("GET", "/", nil)
+			report(c, cause)
+			if !strings.Contains(w.Body.String(), "IP 白名单") || strings.Contains(w.Body.String(), "private") {
+				t.Errorf("unexpected error: %s", w.Body)
+			}
+		}
 	}
 }

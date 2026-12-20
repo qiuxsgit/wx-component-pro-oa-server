@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"gitee.com/qiuxsgit/wx-component-pro-common/accesskey"
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/pkg/wxopen"
 )
 
 var (
@@ -218,6 +219,8 @@ func (c *Client) Call(ctx context.Context, endpoint string, input, output any) e
 	switch {
 	case (endpoint == "session" || endpoint == "handoff") && envelope.Code == 401 && envelope.SubCode == 40101:
 		return ErrSession
+	case endpoint == "authorizer-token" && envelope.Code == 502 && envelope.SubCode == 50202:
+		return &wxopen.APIError{ErrCode: 61004}
 	case endpoint == "oauth-exchange" && envelope.Code == 502 && envelope.SubCode == 50201:
 		return ErrInvalidIdentity
 	case envelope.Code == 403 || envelope.Code == 404:
