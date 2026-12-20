@@ -4,11 +4,12 @@ COPY go.mod go.sum ./
 ARG GOPROXY
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -o /out/oa-server ./cmd/server
+RUN CGO_ENABLED=0 go build -trimpath -o /out/oa-server ./cmd/server \
+ && CGO_ENABLED=0 go build -trimpath -o /out/migrate-operations ./cmd/migrate-operations
 
 FROM alpine:3.23
 RUN apk add --no-cache ca-certificates
-COPY --from=build /out/oa-server /usr/local/bin/oa-server
+COPY --from=build /out/ /usr/local/bin/
 ENV GIN_MODE=release
 EXPOSE 8084
 USER 65532:65532

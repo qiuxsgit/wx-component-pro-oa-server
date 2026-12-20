@@ -12,12 +12,13 @@ import (
 
 	"gitee.com/qiuxsgit/wx-component-pro-common/accesskey"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/provider"
+	"github.com/gin-gonic/gin"
 )
 
 type operationSession struct{}
 
 func (operationSession) Session(context.Context, string, string, string) (provider.Operator, error) {
-	return provider.Operator{OperatorID: "7", Binding: "revision"}, nil
+	return provider.Operator{OperatorID: "7", Binding: "revision", Permissions: []string{"oa.content.manage"}}, nil
 }
 
 func TestOperations(t *testing.T) {
@@ -36,20 +37,12 @@ func TestOperations(t *testing.T) {
 		}
 		w.Header().Set("Set-Cookie", "unexpected=1")
 		switch op.Path {
-		case account + "/content/ai":
+		case account + "/ai":
 			if op.Method != "POST" || string(op.Body) != "{}" || op.Headers["X-AI-Run-ID"] != "run" {
 				t.Error("invalid AI request")
 			}
 			w.Header().Set("Content-Type", "text/event-stream")
 			_, _ = io.WriteString(w, "data: {}\n\n")
-		case account + "/content/materials/file?media_id=1&type=voice":
-			if op.Headers["Range"] != "bytes=0-1" {
-				t.Error("range missing")
-			}
-			w.Header().Set("Content-Type", "audio/mpeg")
-			w.Header().Set("Content-Range", "bytes 0-1/20")
-			w.WriteHeader(206)
-			_, _ = w.Write([]byte{0, 255})
 		default:
 			t.Errorf("unexpected path %q", op.Path)
 		}
@@ -60,7 +53,15 @@ func TestOperations(t *testing.T) {
 		t.Fatal(err)
 	}
 	engine := New(func(context.Context) error { return nil })
-	RegisterOperations(operatorRoutes(engine.Group("/api/oa/v1", noStore), operationSession{}), client)
+	RegisterOperations(operatorRoutes(engine.Group("/api/oa/v1", noStore), operationSession{}), client, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RequestURI() != account+"/content/materials/file?media_id=1&type=voice" || r.Header.Get("Range") != "bytes=0-1" || provider.Current(r.Context()).Binding != "revision" {
+			t.Error("invalid local resource request")
+		}
+		w.Header().Set("Content-Type", "audio/mpeg")
+		w.Header().Set("Content-Range", "bytes 0-1/20")
+		w.WriteHeader(206)
+		_, _ = w.Write([]byte{0, 255})
+	}))
 	for _, tc := range []struct {
 		method, path string
 		write        bool
@@ -94,6 +95,26 @@ func TestOperations(t *testing.T) {
 		}
 		if w.Code == 200 && !w.Flushed {
 			t.Error("AI response buffered")
+		}
+	}
+}
+
+func TestWritingChecksAccountBeforeModel(t *testing.T) {
+	for _, tc := range []struct {
+		permissions []string
+		body        string
+		allow       bool
+	}{
+		{nil, `{"platform":true}`, false},
+		{[]string{"oa.content.manage"}, `{"operation":"write"}`, false},
+		{[]string{"oa.content.manage"}, `{"operation":"write","platform":true}`, true},
+		{[]string{"oa.content.manage"}, `{"operation":"compose"}`, true},
+	} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest("POST", "/", strings.NewReader(tc.body))
+		if authorizeWriting(c, provider.Access{FuncIDs: []int{7}, Permissions: tc.permissions}) != tc.allow {
+			t.Errorf("%s: %s", tc.body, w.Body)
 		}
 	}
 }

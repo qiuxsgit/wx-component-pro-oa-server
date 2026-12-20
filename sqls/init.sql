@@ -31,3 +31,233 @@ CREATE TABLE IF NOT EXISTS oa_wechat_identity (
     updated_at DATETIME(6) NOT NULL,
     UNIQUE KEY uk_oa_identity_app_open (appid, openid)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 公众号运营。历史数据由 cmd/migrate-operations 从服务商只读导入。
+CREATE TABLE IF NOT EXISTS official_publish_job (
+    id BIGINT NOT NULL,
+    tenant_id BIGINT NOT NULL,
+    appid VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    draft_revision CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    active_draft_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin DEFAULT NULL,
+    publish_id VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin DEFAULT NULL,
+    status VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    submitted_at DATETIME(6) NOT NULL,
+    version INT UNSIGNED NOT NULL DEFAULT 0,
+    payload JSON NOT NULL,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_official_publish_active (appid, active_draft_hash),
+    UNIQUE KEY uk_official_publish_upstream (appid, publish_id),
+    KEY idx_official_publish_list (tenant_id, appid, submitted_at, id),
+    KEY idx_official_publish_revision (tenant_id, appid, draft_revision)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS official_platform_draft (
+    id BIGINT NOT NULL,
+    tenant_id BIGINT NOT NULL,
+    appid VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    version BIGINT NOT NULL DEFAULT 1,
+    articles JSON NOT NULL,
+    cover_uploads JSON DEFAULT NULL,
+    updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    pushed_version BIGINT NOT NULL DEFAULT 0,
+    pushed_at DATETIME(3) DEFAULT NULL,
+    wechat_media_id VARCHAR(192) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
+    wechat_revision CHAR(64) NOT NULL DEFAULT '',
+    wechat_state VARCHAR(32) NOT NULL DEFAULT '',
+    publish_job_id BIGINT NOT NULL DEFAULT 0,
+    locked TINYINT NOT NULL DEFAULT 0,
+    push_error VARCHAR(255) NOT NULL DEFAULT '',
+    failed_article_id VARCHAR(64) NOT NULL DEFAULT '',
+    PRIMARY KEY (id),
+    KEY idx_platform_draft_scope (tenant_id, appid, updated_at, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS official_draft_asset (
+    id BIGINT NOT NULL,
+    tenant_id BIGINT NOT NULL,
+    appid VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    gfs_file_id BIGINT NOT NULL,
+    gfs_origin CHAR(64) NOT NULL,
+    content_type VARCHAR(32) NOT NULL,
+    byte_size BIGINT NOT NULL,
+    PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS official_draft_push (
+    id BIGINT NOT NULL,
+    tenant_id BIGINT NOT NULL,
+    appid VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    draft_id BIGINT NOT NULL,
+    draft_version BIGINT NOT NULL,
+    media_id VARCHAR(192) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
+    state VARCHAR(32) NOT NULL,
+    started_at DATETIME(3) NOT NULL,
+    articles JSON NOT NULL,
+    baseline JSON NOT NULL,
+    PRIMARY KEY (id),
+    KEY idx_push_draft (tenant_id, appid, draft_id, started_at, id),
+    KEY idx_push_uncertain (appid, started_at, state)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS official_draft_push_link (
+    id BIGINT NOT NULL,
+    appid VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    media_id VARCHAR(192) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    tenant_id BIGINT NOT NULL,
+    draft_id BIGINT NOT NULL,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_push_link (appid, media_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS official_draft_media (
+    id BIGINT NOT NULL,
+    appid VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    gfs_origin CHAR(64) NOT NULL,
+    gfs_file_id BIGINT NOT NULL,
+    article_id VARCHAR(64) NOT NULL,
+    media_value VARCHAR(1024) NOT NULL,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_draft_media (appid, gfs_origin, gfs_file_id, article_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS official_image_job (
+    id BIGINT NOT NULL,
+    tenant_id BIGINT NOT NULL,
+    appid VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    actor_id BIGINT NOT NULL,
+    draft_id BIGINT NOT NULL,
+    article_id VARCHAR(64) NOT NULL,
+    purpose VARCHAR(16) NOT NULL,
+    request_key CHAR(36) NOT NULL,
+    fingerprint CHAR(64) NOT NULL,
+    state VARCHAR(16) NOT NULL,
+    credit_id BIGINT NOT NULL DEFAULT 0,
+    asset_id BIGINT NOT NULL DEFAULT 0,
+    frozen_points BIGINT NOT NULL DEFAULT 0,
+    charged_points BIGINT NOT NULL DEFAULT 0,
+    billing_pending TINYINT NOT NULL DEFAULT 0,
+    failure VARCHAR(255) NOT NULL DEFAULT '',
+    deadline_at DATETIME(3) NOT NULL,
+    settlement JSON DEFAULT NULL,
+    created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_official_image_job_request (tenant_id, actor_id, request_key),
+    KEY idx_official_image_job_article (tenant_id, appid, draft_id, article_id, created_at, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS official_image_job_request (
+    id BIGINT NOT NULL,
+    image_job_id BIGINT NOT NULL,
+    prompt TEXT NOT NULL,
+    width INT NOT NULL,
+    height INT NOT NULL,
+    quality VARCHAR(24) NOT NULL DEFAULT '',
+    run_key VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
+    anchor VARCHAR(64) NOT NULL DEFAULT '',
+    created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_official_image_job_request_job (image_job_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS official_image_job_input (
+    id BIGINT NOT NULL,
+    image_job_id BIGINT NOT NULL,
+    asset_id BIGINT NOT NULL,
+    sort_order INT NOT NULL,
+    created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_official_image_job_input_order (image_job_id, sort_order)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS official_image_job_attempt (
+    id BIGINT NOT NULL,
+    image_job_id BIGINT NOT NULL,
+    provider_id BIGINT NOT NULL,
+    provider_name VARCHAR(80) NOT NULL DEFAULT '',
+    platform VARCHAR(24) NOT NULL DEFAULT '',
+    model VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    model_name VARCHAR(160) NOT NULL DEFAULT '',
+    base_url VARCHAR(1024) NOT NULL DEFAULT '',
+    api_key_sha256 BINARY(32) NOT NULL,
+    status VARCHAR(32) NOT NULL,
+    lease_version BIGINT NOT NULL DEFAULT 0,
+    lease_until DATETIME(3) DEFAULT NULL,
+    active_job_id BIGINT NULL,
+    submitted_at DATETIME(3) DEFAULT NULL,
+    last_polled_at DATETIME(3) DEFAULT NULL,
+    next_poll_at DATETIME(3) DEFAULT NULL,
+    finished_at DATETIME(3) DEFAULT NULL,
+    failure_code VARCHAR(64) NOT NULL DEFAULT '',
+    failure_message VARCHAR(255) NOT NULL DEFAULT '',
+    created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_official_image_job_attempt_active (active_job_id),
+    KEY idx_official_image_job_attempt_poll (platform, status, next_poll_at, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS official_image_job_toapis (
+    id BIGINT NOT NULL,
+    attempt_id BIGINT NOT NULL,
+    task_id VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    callback_url VARCHAR(1024) NOT NULL DEFAULT '',
+    toapis_status VARCHAR(32) NOT NULL DEFAULT '',
+    result_url VARCHAR(2048) NOT NULL DEFAULT '',
+    billing_status VARCHAR(32) NOT NULL DEFAULT '',
+    billing_credits VARCHAR(64) NOT NULL DEFAULT '',
+    billing_cost_usd VARCHAR(64) NOT NULL DEFAULT '',
+    usage_json JSON DEFAULT NULL,
+    error_code VARCHAR(64) NOT NULL DEFAULT '',
+    error_message VARCHAR(255) NOT NULL DEFAULT '',
+    toapis_created_at DATETIME(3) DEFAULT NULL,
+    toapis_finished_at DATETIME(3) DEFAULT NULL,
+    toapis_completed_at DATETIME(3) DEFAULT NULL,
+    toapis_expires_at DATETIME(3) DEFAULT NULL,
+    download_status VARCHAR(32) NOT NULL DEFAULT '',
+    last_event_id VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
+    created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_official_image_job_toapis_attempt (attempt_id),
+    UNIQUE KEY uk_official_image_job_toapis_task (task_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS official_image_job_webhook_event (
+    id BIGINT NOT NULL,
+    platform VARCHAR(24) NOT NULL,
+    provider_id BIGINT NOT NULL,
+    event_id VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    task_id VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    payload JSON NOT NULL,
+    created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_official_image_webhook_event (platform,event_id),
+    KEY idx_official_image_webhook_task (platform,provider_id,task_id,created_at,id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS official_menu_workspace (
+    id BIGINT NOT NULL PRIMARY KEY,
+    tenant_id BIGINT NOT NULL,
+    appid VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    drafts JSON NOT NULL,
+    UNIQUE KEY uk_menu_workspace (tenant_id, appid)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS official_menu_pending (
+    id BIGINT NOT NULL PRIMARY KEY,
+    tenant_id BIGINT NOT NULL,
+    appid VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    operation JSON NOT NULL,
+    UNIQUE KEY uk_menu_pending (appid)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS official_reply (
+    id BIGINT NOT NULL PRIMARY KEY,
+    tenant_id BIGINT NOT NULL,
+    authorizer_appid VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    version INT NOT NULL,
+    enabled TINYINT NOT NULL,
+    rules JSON NOT NULL,
+    ownership_binding VARBINARY(32) DEFAULT NULL,
+    UNIQUE KEY uk_official_reply_binding (authorizer_appid, ownership_binding)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

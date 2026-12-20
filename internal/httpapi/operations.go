@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -45,7 +46,7 @@ func operationAllowed(op provider.Operation) bool {
 		rel == "/auto-reply" || rel == "/auto-reply/match"
 }
 
-func RegisterOperations(g *gin.RouterGroup, client *provider.Client) {
+func RegisterOperations(g *gin.RouterGroup, client *provider.Client, business http.Handler) {
 	handle := func(c *gin.Context) {
 		op := provider.Operation{
 			TenantID: c.Param("tid"), AppID: c.Param("appid"), Binding: Operator(c).Binding,
@@ -55,6 +56,30 @@ func RegisterOperations(g *gin.RouterGroup, client *provider.Client) {
 		if op.Binding == "" || !operationAllowed(op) || op.Method != http.MethodGet && c.GetHeader("X-Workspace-Request") != "1" {
 			c.JSON(http.StatusForbidden, gin.H{"error": "access_denied"})
 			return
+		}
+		// Content, menus and replies run in the OA database. Only workspace
+		// resources and the shared AI runtime need the provider after authorization.
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Minute)
+		defer cancel()
+		_ = http.NewResponseController(c.Writer).SetWriteDeadline(time.Now().Add(10 * time.Minute))
+		rel := strings.TrimPrefix(op.Path, "/tenants/"+op.TenantID+"/authorizers/"+op.AppID)
+		if strings.HasPrefix(rel, "/content/") || strings.HasPrefix(rel, "/menu/") || strings.HasPrefix(rel, "/auto-reply") {
+			operator := Operator(c)
+			tid, _ := strconv.ParseInt(op.TenantID, 10, 64)
+			uid, _ := strconv.ParseInt(operator.OperatorID, 10, 64)
+			access := provider.Access{TenantID: tid, UserID: uid, AppID: op.AppID, Actor: operator.Actor, Binding: op.Binding, Permissions: operator.Permissions, FuncIDs: operator.FuncIDs, AIAvailable: operator.AIAvailable, Client: client, Session: op.Session}
+			if rel != "/content/ai" && !strings.HasPrefix(rel, "/content/ai/questions/") {
+				req := c.Request.Clone(provider.WithAccess(ctx, access))
+				req.URL.Path = op.Path
+				req.URL.RawPath = ""
+				req.RequestURI = req.URL.RequestURI()
+				business.ServeHTTP(c.Writer, req)
+				return
+			}
+			if !authorizeWriting(c, access) {
+				return
+			}
+			op.Path = "/tenants/" + op.TenantID + "/authorizers/" + op.AppID + "/ai" + strings.TrimPrefix(rel, "/content/ai")
 		}
 		if q := c.Request.URL.RawQuery; q != "" {
 			op.Path += "?" + q
@@ -72,10 +97,6 @@ func RegisterOperations(g *gin.RouterGroup, client *provider.Client) {
 				return
 			}
 		}
-		// Keep long-running generation and publishing requests independent of the short OAuth timeout.
-		ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Minute)
-		defer cancel()
-		_ = http.NewResponseController(c.Writer).SetWriteDeadline(time.Now().Add(10 * time.Minute))
 		resp, err := client.Operate(ctx, op)
 		if err != nil {
 			c.JSON(http.StatusBadGateway, gin.H{"error": "operation_unavailable"})

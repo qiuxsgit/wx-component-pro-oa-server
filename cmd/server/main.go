@@ -17,11 +17,19 @@ import (
 
 	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
 	"gitee.com/qiuxsgit/wx-component-pro-common/secretbox"
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/cache"
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/gfs"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/httpapi"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/jssdk"
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/migration"
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/officialcontent"
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/officialmenu"
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/officialreply"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/openkey"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/provider"
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/userapi"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/weboauth"
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/pkg/wxopen"
 )
 
 func main() {
@@ -73,14 +81,26 @@ func run(ctx context.Context) error {
 			return err
 		}
 		operators := httpapi.RegisterConsole(handler, client, origin)
-		httpapi.RegisterOperations(operators, client)
+		if err := migration.EnsureSequences(ctx, db, rdb); err != nil {
+			return fmt.Errorf("初始化运营取号: %w", err)
+		}
+		counter := openkey.RedisCounter{Client: rdb}
+		ids := idgen.NewWithPrefix(counter, "wxcp:oa:idseq:", 1, 1)
+		locks := cache.Redis{Client: rdb}
+		content := officialcontent.New(officialcontent.Deps{
+			Wx: wxopen.NewClient(), Profiles: client, Tokens: provider.Tokens{Client: client}, Cache: locks,
+			Jobs: officialcontent.NewRepository(db, ids), GFS: func(ctx context.Context) (*gfs.Client, error) { return gfs.FromProvider(ctx, client) },
+		})
+		images := officialcontent.NewImageJobs(content, client)
+		replies := officialreply.NewRepository(db, ids)
+		business := userapi.New(userapi.Deps{OfficialContent: content, OfficialMenu: officialmenu.New(db, ids, content), OfficialReply: replies, OfficialImages: &images, Audit: httpapi.AuditOperation})
+		httpapi.RegisterOperations(operators, client, business)
+		httpapi.RegisterInternal(handler, key, secret, locks, content, officialreply.Handler{Load: replies.Live}, images)
 		if master != "" {
 			box, err := secretbox.New(master)
 			if err != nil {
 				return errors.New("OA_ENCRYPTION_KEY 须为 32 字节十六进制主密钥")
 			}
-			counter := openkey.RedisCounter{Client: rdb}
-			ids := idgen.NewWithPrefix(counter, "wxcp:oa:idseq:", 1, 1)
 			keys := openkey.New(openkey.SQLStore{DB: db, IDs: ids}, box, counter)
 			httpapi.RegisterKeys(operators, keys, client)
 			httpapi.RegisterJSSDK(handler, jssdk.Service{Platform: client, Tickets: jssdk.RedisTickets{Client: rdb}, Fetch: jssdk.WeChatTicketClient(), Keys: keys}, keys)
@@ -93,7 +113,7 @@ func run(ctx context.Context) error {
 		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      50 * time.Second,
+		WriteTimeout:      70 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
 	done := make(chan error, 1)

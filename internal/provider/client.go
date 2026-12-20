@@ -63,6 +63,10 @@ type Account struct {
 }
 
 type Operator struct {
+	Actor         string    `json:"actor"`
+	Permissions   []string  `json:"permissions"`
+	FuncIDs       []int     `json:"func_ids"`
+	AIAvailable   bool      `json:"ai_available"`
 	OperatorID    string    `json:"operator_id"`
 	SessionMaxAge int       `json:"session_max_age,omitempty"`
 	Binding       string    `json:"binding,omitempty"`
@@ -186,11 +190,15 @@ func (c *Client) signedPost(ctx context.Context, endpoint string, input any) (*h
 
 func (c *Client) call(ctx context.Context, endpoint string, input, output any) error {
 	budget := 5 * time.Second
-	if endpoint == "oauth-exchange" {
+	if endpoint == "oauth-exchange" || endpoint == "authorizer-token" {
 		budget = 34 * time.Second // Up to three bounded WeChat calls, including an explicit token rejection retry.
 	}
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
+	return c.Call(ctx, endpoint, input, output)
+}
+
+func (c *Client) Call(ctx context.Context, endpoint string, input, output any) error {
 	resp, err := c.signedPost(ctx, endpoint, input)
 	if err != nil {
 		return ErrUnavailable
@@ -204,7 +212,7 @@ func (c *Client) call(ctx context.Context, endpoint string, input, output any) e
 		SubCode int             `json:"subCode"`
 		Data    json.RawMessage `json:"data"`
 	}
-	if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&envelope) != nil {
+	if json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&envelope) != nil {
 		return ErrUnavailable
 	}
 	switch {
