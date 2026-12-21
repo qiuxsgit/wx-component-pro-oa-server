@@ -57,13 +57,31 @@ func (c *Client) Redeem(ctx context.Context, in Handoff) (Reference, error) {
 	return ref, err
 }
 
+type Site struct {
+	PlatformName    string `json:"platform_name"`
+	IconURL         string `json:"icon_url"`
+	WechatName      string `json:"wechat_name"`
+	WechatGuide     string `json:"wechat_guide"`
+	WechatQRCodeURL string `json:"wechat_qrcode_url"`
+}
+
+func (c *Client) Site(ctx context.Context) (Site, error) {
+	var result Site
+	err := c.call(ctx, "site", struct{}{}, &result)
+	return result, err
+}
+
 type Account struct {
-	AppID string `json:"appid"`
-	Name  string `json:"name"`
-	Type  string `json:"type"`
+	HeadImg string `json:"head_img"`
+	AppID   string `json:"appid"`
+	Name    string `json:"name"`
+	Type    string `json:"type"`
 }
 
 type Operator struct {
+	Nickname      string    `json:"nickname"`
+	PhoneMasked   string    `json:"phone_masked"`
+	WorkspaceName string    `json:"workspace_name"`
 	Actor         string    `json:"actor"`
 	Permissions   []string  `json:"permissions"`
 	FuncIDs       []int     `json:"func_ids"`

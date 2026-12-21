@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -32,6 +33,11 @@ func TestOperatorCookieRenewal(t *testing.T) {
 			}
 			cookies := w.Result().Cookies()
 			if tc.want == 200 {
+				for _, field := range []string{`"nickname":"小周"`, `"phone_masked":"138****0000"`, `"workspace_name":"测试空间"`, `"head_img":"/avatar"`} {
+					if !strings.Contains(w.Body.String(), field) {
+						t.Errorf("missing %s", field)
+					}
+				}
 				if len(cookies) != 1 || cookies[0].Name != sessionCookie || cookies[0].Value != "test-only-session" ||
 					cookies[0].MaxAge != 3600 || !cookies[0].Secure || !cookies[0].HttpOnly || cookies[0].Path != "/" || cookies[0].Domain != "" {
 					t.Fatalf("wrong cookie attributes: %v", cookies)
@@ -46,5 +52,9 @@ func TestOperatorCookieRenewal(t *testing.T) {
 type testSessions struct{ err error }
 
 func (s testSessions) Session(context.Context, string, string, string) (provider.Operator, error) {
-	return provider.Operator{OperatorID: "7", SessionMaxAge: 3600}, s.err
+	var op provider.Operator
+	if err := json.Unmarshal([]byte(`{"operator_id":"7","session_max_age":3600,"nickname":"小周","phone_masked":"138****0000","workspace_name":"测试空间","accounts":[{"appid":"wx1","head_img":"/avatar"}]}`), &op); err != nil {
+		return op, err
+	}
+	return op, s.err
 }

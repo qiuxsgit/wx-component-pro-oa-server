@@ -47,6 +47,7 @@ func NewOrigins(console, oa string) (Origins, error) {
 
 type ConsoleProvider interface {
 	Sessions
+	Site(context.Context) (provider.Site, error)
 	ConsoleOrigins(context.Context) (string, string, error)
 	Redeem(context.Context, provider.Handoff) (provider.Reference, error)
 }
@@ -72,6 +73,14 @@ func RegisterConsole(r *gin.Engine, p ConsoleProvider, authOrigin string) *gin.R
 		}
 		c.Next()
 	})
+	console.GET("/site", func(c *gin.Context) {
+		site, err := p.Site(c.Request.Context())
+		if err != nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "temporarily_unavailable"})
+			return
+		}
+		c.JSON(http.StatusOK, site)
+	})
 	group := console.Group("/handoff", func(c *gin.Context) {
 		if _, ok := c.Get("oa.origins"); !ok {
 			c.AbortWithStatus(http.StatusNotFound)
@@ -83,9 +92,18 @@ func RegisterConsole(r *gin.Engine, p ConsoleProvider, authOrigin string) *gin.R
 		origin := c.MustGet("oa.origins").(Origins).Console
 		tid, app := c.Query("tid"), c.Query("appid")
 		if validTarget(tid, app, "overview") {
-			origin += "/tenants/" + tid + "/authorizers/" + app
-			if c.Query("page") == "dispatch" {
-				origin += "/dispatch"
+			origin += "/tenants/" + tid
+			switch c.Query("page") {
+			case "notifications":
+				origin += "/notifications"
+			case "profile":
+				origin += "/settings/profile"
+			case "logout":
+				origin += "/workbench?logout=1"
+			case "dispatch":
+				origin += "/authorizers/" + app + "/dispatch"
+			default:
+				origin += "/authorizers/" + app
 			}
 		}
 		c.Redirect(http.StatusFound, origin)

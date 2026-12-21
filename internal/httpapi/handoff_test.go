@@ -126,6 +126,34 @@ func TestLiveOrigins(t *testing.T) {
 	}
 }
 
+func (p *handoffPlatform) Site(context.Context) (provider.Site, error) {
+	return provider.Site{PlatformName: "示例", IconURL: "https://example.com/icon.png"}, nil
+}
+
+func TestConsoleSite(t *testing.T) {
+	p := &handoffPlatform{origins: Origins{Console: "https://console.example.com", OA: "https://oa.example.com"}}
+	r := New(func(context.Context) error { return nil })
+	RegisterConsole(r, p, "")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("GET", p.origins.OA+"/api/oa/v1/site", nil))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"icon_url":"https://example.com/icon.png"`) || !strings.Contains(w.Header().Get("Cache-Control"), "no-store") {
+		t.Fatalf("site: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestWorkspaceLinks(t *testing.T) {
+	p := &handoffPlatform{origins: Origins{Console: "https://console.example.com", OA: "https://oa.example.com"}}
+	r := New(func(context.Context) error { return nil })
+	RegisterConsole(r, p, "")
+	for page, path := range map[string]string{"profile": "settings/profile", "notifications": "notifications", "logout": "workbench?logout=1", "unknown": "authorizers/wx_a", "dispatch": "authorizers/wx_a/dispatch"} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", p.origins.OA+"/api/oa/v1/handoff/console?tid=42&appid=wx_a&page="+page, nil))
+		if w.Header().Get("Location") != p.origins.Console+"/tenants/42/"+path {
+			t.Errorf("unexpected destination for %s", page)
+		}
+	}
+}
+
 func TestConsoleChangesWithoutRestart(t *testing.T) {
 	p := &handoffPlatform{origins: Origins{Console: "https://console.example.com", OA: "https://oa.example.com"}}
 	r := New(func(context.Context) error { return nil })
