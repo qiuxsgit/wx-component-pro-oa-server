@@ -2,17 +2,31 @@
 
 `wx-component-pro-oa-server` 承接公众号（订阅号、服务号）的业务规则、业务数据与接口，为 `wx-component-pro-oa-web` 提供管理能力。
 
-| 范围 | 运营功能 |
+| 范围 | 功能 |
 | --- | --- |
 | 内容管理 | 素材、平台稿、微信草稿、图文编辑与发布任务 |
 | 自定义菜单 | 菜单草稿、个性化菜单、发布与线上结果核对 |
 | 自动回复 | 回复规则、消息匹配和回复内容生成 |
+| 开放接口 | 账号访问密钥、网页授权、身份兑换和 JS-SDK 页面签名 |
+
+## 目录结构
+
+| 入口 | 职责 |
+| --- | --- |
+| [cmd/server/main.go](cmd/server/main.go) | 装配存储、服务商客户端、HTTP 路由和图片任务 |
+| [internal/httpapi/](internal/httpapi/) 与 [internal/userapi/](internal/userapi/) | 工作台会话交接、运营接口、开放接口与内部回调 |
+| [internal/officialcontent/](internal/officialcontent/)、[officialmenu/](internal/officialmenu/)、[officialreply/](internal/officialreply/) | 素材和发布任务、菜单、自动回复 |
+| [internal/openkey/](internal/openkey/)、[weboauth/](internal/weboauth/)、[jssdk/](internal/jssdk/) | 密钥管理、OAuth 流程、JS-SDK 签名 |
+| [internal/provider/](internal/provider/) 与 [pkg/wxopen/](pkg/wxopen/) | 分别调用服务商和微信接口 |
+| [sqls/init.sql](sqls/init.sql) 与 [cmd/migrate-operations/](cmd/migrate-operations/README.md) | 初始化公众号库，从已有服务商库迁移运营数据 |
+
+## 与服务商协作
 
 服务商统一管理用户、登录会话、工作空间、账号授权、权限、票据和令牌，负责微信回调的验签、解密与转发。公众号服务没有独立用户体系。公众号服务接收已解密的消息并匹配规则，服务商加密回包或继续下推。
 
-双方通过 HTTP 直连。服务商配置公众号服务地址，公众号服务配置服务商地址。两个方向都用 `accessKey` 和 `accessSecret` 鉴权。涉及用户的操作还需向服务商核验会话凭证和权限。详见工作区 `docs/oa-integration.md`。
+双方通过 HTTP 直连。服务商配置公众号服务地址，公众号服务配置服务商地址。两个方向都用 `accessKey` 和 `accessSecret` 鉴权。涉及用户的操作还需向服务商核验会话凭证和权限。详见工作区[服务协作约定](https://gitee.com/qiuxsgit/wx-component-pro-workspace/blob/develop/docs/oa-integration.md)。
 
-账号路径的 `/operations/tenants/:tid/…` 直接调用 OA 业务。15 张运营表和图片任务处理在 OA，使用服务商的授权令牌、GFS 临时策略、项目读取、模型和工作空间账本。服务商调用的 `/internal/oa/` 只开放内网，签名并检查重放。两个服务的路径和 nonce 前缀按方向隔离。
+工作台通过 `/api/oa/v1/tenants/:tid/authorizers/:appid` 下的 `/operations/tenants/:tid/…` 访问运营接口。网页授权和 JS-SDK 签名分别使用 `/oauth/*` 和 `/jssdk/sign`。15 张运营表和图片任务处理在 OA，使用服务商的授权令牌、GFS 临时策略、项目读取、模型和工作空间账本。服务商调用的 `/internal/oa/` 只开放内网，签名并检查重放。两个服务的路径和 nonce 前缀按方向隔离。
 
 已有业务数据的环境先读[迁移命令](cmd/migrate-operations/README.md)。启动会核对运营表并抬高 Redis 计数器。运行镜像同时包含 `oa-server` 和手工执行的 `migrate-operations`，正常启动不会复制或清理历史数据。
 
@@ -20,7 +34,7 @@
 
 ## 本地开发
 
-Go 1.25.7+。初始化 `sqls/init.sql`，从 `.env.example` 配置独立 MySQL 和 Redis，通过环境变量启动（例如 `set -a; source .env; set +a`）。不配服务商凭据时只提供 `/health`；启用密钥管理及开放接口时，须配置 `OA_ENCRYPTION_KEY`。使用网页授权前，在服务商系统设置填写「公众号网页授权地址」。公共 Go 模块固定版本未发布时，用父仓文档的本地 Go workspace 联编，不写 `replace` 入库。
+Go 1.25.7+。初始化 `sqls/init.sql`，从 `.env.example` 配置独立 MySQL 和 Redis，通过环境变量启动（例如 `set -a; source .env; set +a`）。不配服务商凭据时只提供 `/health`；启用密钥管理及开放接口时，须配置 `OA_ENCRYPTION_KEY`。使用网页授权前，在服务商系统设置填写「公众号网页授权地址」。签名、凭据加密和取号使用 [go.mod](go.mod) 指定版本的 `wx-component-pro-common`。
 
 ```sh
 go run ./cmd/server
