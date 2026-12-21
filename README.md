@@ -16,11 +16,11 @@
 
 已有业务数据的环境先读[迁移命令](cmd/migrate-operations/README.md)。启动会核对运营表并抬高 Redis 计数器。运行镜像同时包含 `oa-server` 和手工执行的 `migrate-operations`，正常启动不会复制或清理历史数据。
 
-独立工作台的两个地址在服务商「平台设置 → 系统设置」中维护，OA 按请求通过签名接口读取同站的两个 HTTPS 来源。通过主机限定的 OA Cookie 和签名服务接口交接会话。`OA_AUTH_ORIGIN` 仍仅用于微信网页授权。
+独立工作台的两个地址在服务商「平台设置 → 系统设置」中维护，OA 按请求通过签名接口读取同站的两个 HTTPS 来源。通过主机限定的 OA Cookie 和签名服务接口交接会话。网页授权地址也从同一接口读取，留空时暂停发起和完成网页授权，不影响运营工作台。
 
 ## 本地开发
 
-Go 1.25.7+。初始化 `sqls/init.sql`，从 `.env.example` 配置独立 MySQL 和 Redis，通过环境变量启动（例如 `set -a; source .env; set +a`）。不配服务商凭据时只提供 `/health`；启用密钥管理及开放接口时，须同时配置 `OA_ENCRYPTION_KEY` 和 `OA_AUTH_ORIGIN`。公共 Go 模块固定版本未发布时，用父仓文档的本地 Go workspace 联编，不写 `replace` 入库。
+Go 1.25.7+。初始化 `sqls/init.sql`，从 `.env.example` 配置独立 MySQL 和 Redis，通过环境变量启动（例如 `set -a; source .env; set +a`）。不配服务商凭据时只提供 `/health`；启用密钥管理及开放接口时，须配置 `OA_ENCRYPTION_KEY`。使用网页授权前，在服务商系统设置填写「公众号网页授权地址」。公共 Go 模块固定版本未发布时，用父仓文档的本地 Go workspace 联编，不写 `replace` 入库。
 
 ```sh
 go run ./cmd/server

@@ -35,7 +35,7 @@ func RegisterOAuth(r *gin.Engine, oauth *weboauth.Service, keys *openkey.Service
 			c.String(http.StatusBadRequest, "授权链接无效，请从原入口重新发起。")
 			return
 		}
-		result, err := oauth.Start(c.Request.Context(), q.Get("ticket"))
+		result, err := oauth.Start(c.Request.Context(), q.Get("ticket"), c.Request.Host)
 		if err != nil {
 			if errors.Is(err, weboauth.ErrGrant) || errors.Is(err, provider.ErrForbidden) || errors.Is(err, openkey.ErrClient) {
 				c.String(http.StatusBadRequest, "授权链接已失效，请从原入口重新发起。")
@@ -48,7 +48,12 @@ func RegisterOAuth(r *gin.Engine, oauth *weboauth.Service, keys *openkey.Service
 		c.Redirect(http.StatusFound, result.URL)
 	})
 	g.POST("/wechat/complete", func(c *gin.Context) {
-		if c.GetHeader("Origin") != oauth.Origin {
+		origin, err := oauth.AuthOrigin(c.Request.Context())
+		if err != nil {
+			openError(c, err)
+			return
+		}
+		if c.GetHeader("Origin") != origin || "https://"+c.Request.Host != origin {
 			openError(c, weboauth.ErrRequest)
 			return
 		}

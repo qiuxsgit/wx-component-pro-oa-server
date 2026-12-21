@@ -21,9 +21,9 @@ func TestOAuthFlow(t *testing.T) {
 	ctx := context.Background()
 	keyA := openkey.Key{AccessKey: "ak_A", TenantID: "1", Binding: "fixture-binding", AppID: "wx1", OAuth: true, CallbackURL: "https://a.example/callback"}
 	keyB := openkey.Key{AccessKey: "ak_B", TenantID: "1", Binding: "fixture-binding", AppID: "wx1", OAuth: true, CallbackURL: "https://b.example/callback"}
-	p := &fakeProvider{}
+	p := &fakeProvider{auth: "https://auth.example"}
 	store := &memoryState{records: make(map[string][]byte)}
-	s := New("https://auth.example", store, fakeKeys{keyA: keyA, keyB: keyB}, p, fakeIdentity{})
+	s := New(store, fakeKeys{keyA: keyA, keyB: keyB}, p, fakeIdentity{})
 	in := AuthorizeInput{State: "business-state", Challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM", Method: "S256"}
 	open := func(key openkey.Key) StartResult {
 		t.Helper()
@@ -32,22 +32,35 @@ func TestOAuthFlow(t *testing.T) {
 			t.Fatal(err)
 		}
 		u, err := url.Parse(link.URL)
-		if err != nil || link.Expires != 60 {
+		if err != nil || link.Expires != 60 || "https://"+u.Host != p.auth {
 			t.Fatalf("bad launch: %+v", link)
 		}
-		start, err := s.Start(ctx, u.Query().Get("ticket"))
+		if _, err := s.Start(ctx, u.Query().Get("ticket"), "other.example"); !errors.Is(err, ErrGrant) {
+			t.Fatalf("wrong host %v", err)
+		}
+		start, err := s.Start(ctx, u.Query().Get("ticket"), u.Host)
 		if err != nil || !strings.Contains(start.URL, "https://open.weixin.qq.com/connect/oauth2/authorize?") || !strings.Contains(start.URL, "component_appid=wx_component") {
 			t.Fatalf("start: %+v %v", start, err)
+		}
+		if !strings.Contains(start.URL, "redirect_uri="+url.QueryEscape(p.auth+"/h5/oauth/callback")) {
+			t.Fatal("wrong callback")
 		}
 		if !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(start.State) {
 			t.Fatal("WeChat state must use the documented ASCII alphanumeric subset")
 		}
-		if _, err := s.Start(ctx, u.Query().Get("ticket")); !errors.Is(err, ErrGrant) {
+		if _, err := s.Start(ctx, u.Query().Get("ticket"), u.Host); !errors.Is(err, ErrGrant) {
 			t.Fatalf("launch ticket was usable twice: %v", err)
 		}
 		return start
 	}
-	a, b := open(keyA), open(keyB)
+	a := open(keyA)
+	p.auth = "https://new.example"
+	b := open(keyB)
+	p.auth = ""
+	if _, err := s.Authorize(ctx, keyA, in); !errors.Is(err, provider.ErrUnavailable) {
+		t.Fatalf("missing auth origin: %v", err)
+	}
+	p.auth = "https://new.example"
 	if a.State == b.State || a.Browser == b.Browser {
 		t.Fatal("parallel attempts shared browser binding")
 	}
@@ -106,7 +119,14 @@ func TestOAuthFlow(t *testing.T) {
 	}
 }
 
-type fakeProvider struct{ exchanges int }
+type fakeProvider struct {
+	exchanges int
+	auth      string
+}
+
+func (p *fakeProvider) ConsoleOrigins(context.Context) (provider.Origins, error) {
+	return provider.Origins{Auth: p.auth}, nil
+}
 
 func (*fakeProvider) Account(context.Context, string, string, string, string) (provider.Authorization, error) {
 	return provider.Authorization{ComponentAppID: "wx_component", Binding: "fixture-binding"}, nil

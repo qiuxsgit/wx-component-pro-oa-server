@@ -48,24 +48,24 @@ func NewOrigins(console, oa string) (Origins, error) {
 type ConsoleProvider interface {
 	Sessions
 	Site(context.Context) (provider.Site, error)
-	ConsoleOrigins(context.Context) (string, string, error)
+	ConsoleOrigins(context.Context) (provider.Origins, error)
 	Redeem(context.Context, provider.Handoff) (provider.Reference, error)
 }
 
-func RegisterConsole(r *gin.Engine, p ConsoleProvider, authOrigin string) *gin.RouterGroup {
+func RegisterConsole(r *gin.Engine, p ConsoleProvider) *gin.RouterGroup {
 	console := r.Group("/api/oa/v1", noStore, func(c *gin.Context) {
-		main, oa, err := p.ConsoleOrigins(c.Request.Context())
+		current, err := p.ConsoleOrigins(c.Request.Context())
 		if err != nil {
 			c.AbortWithStatusJSON(503, gin.H{"error": "temporarily_unavailable"})
 			return
 		}
-		if oa != "" {
-			origins, err := NewOrigins(main, oa)
-			if err != nil || authOrigin == oa || authOrigin == main {
+		if current.OA != "" {
+			origins, err := NewOrigins(current.Console, current.OA)
+			if err != nil || current.Auth == current.OA || current.Auth == current.Console {
 				c.AbortWithStatusJSON(503, gin.H{"error": "invalid_console_settings"})
 				return
 			}
-			if "https://"+c.Request.Host != oa {
+			if "https://"+c.Request.Host != current.OA {
 				c.AbortWithStatus(http.StatusForbidden)
 				return
 			}

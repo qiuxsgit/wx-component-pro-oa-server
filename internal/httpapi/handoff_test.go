@@ -13,11 +13,12 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/provider"
 )
 
-func (p *handoffPlatform) ConsoleOrigins(context.Context) (string, string, error) {
-	return p.origins.Console, p.origins.OA, p.err
+func (p *handoffPlatform) ConsoleOrigins(context.Context) (provider.Origins, error) {
+	return provider.Origins{Console: p.origins.Console, OA: p.origins.OA, Auth: p.auth}, p.err
 }
 
 type handoffPlatform struct {
+	auth    string
 	origins Origins
 	testSessions
 	challenge string
@@ -41,7 +42,7 @@ func TestHandoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.origins = origins
-	RegisterConsole(r, p, "")
+	RegisterConsole(r, p)
 	start := func() (*http.Cookie, url.Values) {
 		req := httptest.NewRequest("GET", oa+"/api/oa/v1/handoff/start?tid=42&appid=wx_a&page=docs", nil)
 		w := httptest.NewRecorder()
@@ -118,7 +119,7 @@ func TestLiveOrigins(t *testing.T) {
 	p := new(handoffPlatform)
 	r := New(func(context.Context) error { return nil })
 	p.origins = Origins{Console: "https://console.example.com", OA: "https://oa.example.com"}
-	RegisterConsole(r, p, "")
+	RegisterConsole(r, p)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest("GET", "https://oa.example.com/api/oa/v1/handoff/console?tid=42&appid=wx_a", nil))
 	if w.Code != 302 || w.Header().Get("Location") != "https://console.example.com/tenants/42/authorizers/wx_a" {
@@ -133,7 +134,7 @@ func (p *handoffPlatform) Site(context.Context) (provider.Site, error) {
 func TestConsoleSite(t *testing.T) {
 	p := &handoffPlatform{origins: Origins{Console: "https://console.example.com", OA: "https://oa.example.com"}}
 	r := New(func(context.Context) error { return nil })
-	RegisterConsole(r, p, "")
+	RegisterConsole(r, p)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest("GET", p.origins.OA+"/api/oa/v1/site", nil))
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"icon_url":"https://example.com/icon.png"`) || !strings.Contains(w.Header().Get("Cache-Control"), "no-store") {
@@ -144,7 +145,7 @@ func TestConsoleSite(t *testing.T) {
 func TestWorkspaceLinks(t *testing.T) {
 	p := &handoffPlatform{origins: Origins{Console: "https://console.example.com", OA: "https://oa.example.com"}}
 	r := New(func(context.Context) error { return nil })
-	RegisterConsole(r, p, "")
+	RegisterConsole(r, p)
 	for page, path := range map[string]string{"profile": "settings/profile", "notifications": "notifications", "logout": "workbench?logout=1", "unknown": "authorizers/wx_a", "dispatch": "authorizers/wx_a/dispatch"} {
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, httptest.NewRequest("GET", p.origins.OA+"/api/oa/v1/handoff/console?tid=42&appid=wx_a&page="+page, nil))
@@ -157,7 +158,8 @@ func TestWorkspaceLinks(t *testing.T) {
 func TestConsoleChangesWithoutRestart(t *testing.T) {
 	p := &handoffPlatform{origins: Origins{Console: "https://console.example.com", OA: "https://oa.example.com"}}
 	r := New(func(context.Context) error { return nil })
-	RegisterConsole(r, p, "https://auth.example.com")
+	p.auth = "https://auth.example.com"
+	RegisterConsole(r, p)
 	get := func(host string, want int) {
 		t.Helper()
 		w := httptest.NewRecorder()
@@ -169,6 +171,10 @@ func TestConsoleChangesWithoutRestart(t *testing.T) {
 	get("oa.example.com", 303)
 	p.origins = Origins{Console: "https://new.example.com", OA: "https://next.example.com"}
 	get("oa.example.com", 403)
+	get("next.example.com", 303)
+	p.auth = p.origins.OA
+	get("next.example.com", 503)
+	p.auth = ""
 	get("next.example.com", 303)
 	p.err = provider.ErrUnavailable
 	get("next.example.com", 503)

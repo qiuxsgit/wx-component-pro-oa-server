@@ -68,9 +68,9 @@ func run(ctx context.Context) error {
 		return rdb.Ping(ctx).Err()
 	})
 	address, key, secret := os.Getenv("PROVIDER_URL"), os.Getenv("PROVIDER_ACCESS_KEY"), os.Getenv("PROVIDER_ACCESS_SECRET")
-	master, origin := os.Getenv("OA_ENCRYPTION_KEY"), os.Getenv("OA_AUTH_ORIGIN")
-	if (master != "" || origin != "") && (address == "" || master == "" || origin == "" || openkey.Origin(origin, true) != origin) {
-		return errors.New("启用开放接口须同时配置服务商、OA_ENCRYPTION_KEY 和不含末尾斜线的 HTTPS OA_AUTH_ORIGIN")
+	master := os.Getenv("OA_ENCRYPTION_KEY")
+	if master != "" && address == "" {
+		return errors.New("启用开放接口须配置服务商 PROVIDER_URL")
 	}
 	if address != "" || key != "" || secret != "" {
 		if len(secret) < 32 {
@@ -80,7 +80,7 @@ func run(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		operators := httpapi.RegisterConsole(handler, client, origin)
+		operators := httpapi.RegisterConsole(handler, client)
 		if err := migration.EnsureSequences(ctx, db, rdb); err != nil {
 			return fmt.Errorf("初始化运营取号: %w", err)
 		}
@@ -104,7 +104,7 @@ func run(ctx context.Context) error {
 			keys := openkey.New(openkey.SQLStore{DB: db, IDs: ids}, box, counter)
 			httpapi.RegisterKeys(operators, keys, client)
 			httpapi.RegisterJSSDK(handler, jssdk.Service{Platform: client, Tickets: jssdk.RedisTickets{Client: rdb}, Fetch: jssdk.WeChatTicketClient(), Keys: keys}, keys)
-			oauth := weboauth.New(origin, weboauth.RedisStore{Client: rdb}, keys, client, weboauth.IdentitySQL{DB: db, IDs: ids})
+			oauth := weboauth.New(weboauth.RedisStore{Client: rdb}, keys, client, weboauth.IdentitySQL{DB: db, IDs: ids})
 			httpapi.RegisterOAuth(handler, oauth, keys)
 		}
 	}

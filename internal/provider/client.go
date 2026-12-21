@@ -29,13 +29,16 @@ type Client struct {
 	http   *http.Client
 }
 
-func (c *Client) ConsoleOrigins(ctx context.Context) (string, string, error) {
-	var result struct {
-		Console string `json:"console_origin"`
-		OA      string `json:"oa_console_origin"`
-	}
+type Origins struct {
+	Console string `json:"console_origin"`
+	OA      string `json:"oa_console_origin"`
+	Auth    string `json:"oa_auth_origin"`
+}
+
+func (c *Client) ConsoleOrigins(ctx context.Context) (Origins, error) {
+	var result Origins
 	err := c.call(ctx, "origins", struct{}{}, &result)
-	return result.Console, result.OA, err
+	return result, err
 }
 
 type Handoff struct {

@@ -47,6 +47,7 @@ type Keys interface {
 }
 
 type Platform interface {
+	ConsoleOrigins(context.Context) (provider.Origins, error)
 	Account(context.Context, string, string, string, string) (provider.Authorization, error)
 	ExchangeOAuth(context.Context, string, string, string, string) (provider.Identity, error)
 }
@@ -56,7 +57,6 @@ type Identities interface {
 }
 
 type Service struct {
-	Origin string
 	state  StateStore
 	keys   Keys
 	wechat Platform
@@ -104,8 +104,21 @@ type grant struct {
 	Identity Identity
 }
 
-func New(origin string, store StateStore, keys Keys, wechat Platform, users Identities) *Service {
-	return &Service{Origin: origin, state: store, keys: keys, wechat: wechat, users: users}
+func New(store StateStore, keys Keys, wechat Platform, users Identities) *Service {
+	return &Service{state: store, keys: keys, wechat: wechat, users: users}
+}
+
+// AuthOrigin 每次从服务商读取授权地址，不在并发请求之间共享可变配置。
+func (s *Service) AuthOrigin(ctx context.Context) (string, error) {
+	origins, err := s.wechat.ConsoleOrigins(ctx)
+	if err != nil {
+		return "", err
+	}
+	auth := origins.Auth
+	if auth == "" || auth == origins.Console || auth == origins.OA || openkey.Origin(auth, true) != auth {
+		return "", provider.ErrUnavailable
+	}
+	return auth, nil
 }
 
 func opaque() string {
@@ -125,19 +138,30 @@ func (s *Service) Authorize(ctx context.Context, k openkey.Key, in AuthorizeInpu
 	if _, err := s.wechat.Account(ctx, k.TenantID, k.AppID, "oauth", k.Binding); err != nil {
 		return Launch{}, err
 	}
+	origin, err := s.AuthOrigin(ctx)
+	if err != nil {
+		return Launch{}, err
+	}
 	ticket := opaque()
 	p := pending{AccessKey: k.AccessKey, Binding: k.Binding, TenantID: k.TenantID, AppID: k.AppID, Callback: k.CallbackURL, State: in.State, Challenge: in.Challenge}
 	if err := s.put(ctx, "launch:"+ticket, p, launchTTL); err != nil {
 		return Launch{}, err
 	}
-	return Launch{URL: s.Origin + "/oauth/authorize?ticket=" + ticket, Expires: int(launchTTL.Seconds())}, nil
+	return Launch{URL: origin + "/oauth/authorize?ticket=" + ticket, Expires: int(launchTTL.Seconds())}, nil
 }
 
-func (s *Service) Start(ctx context.Context, ticket string) (StartResult, error) {
+func (s *Service) Start(ctx context.Context, ticket, host string) (StartResult, error) {
 	var p pending
 	raw, err := s.load(ctx, "launch:", ticket, &p)
 	if err != nil {
 		return StartResult{}, err
+	}
+	origin, err := s.AuthOrigin(ctx)
+	if err != nil {
+		return StartResult{}, err
+	}
+	if origin != "https://"+host {
+		return StartResult{}, ErrGrant
 	}
 	if err := s.consume(ctx, "launch:"+ticket, raw); err != nil {
 		return StartResult{}, err
@@ -158,7 +182,7 @@ func (s *Service) Start(ctx context.Context, ticket string) (StartResult, error)
 	}
 	// WeChat documents this order and #wechat_redirect.
 	address := "https://open.weixin.qq.com/connect/oauth2/authorize?appid=" + url.QueryEscape(p.AppID) +
-		"&redirect_uri=" + url.QueryEscape(s.Origin+"/h5/oauth/callback") + "&response_type=code&scope=snsapi_userinfo&state=" + state +
+		"&redirect_uri=" + url.QueryEscape(origin+"/h5/oauth/callback") + "&response_type=code&scope=snsapi_userinfo&state=" + state +
 		"&component_appid=" + url.QueryEscape(authorization.ComponentAppID) + "#wechat_redirect"
 	return StartResult{URL: address, State: state, Browser: browser}, nil
 }
