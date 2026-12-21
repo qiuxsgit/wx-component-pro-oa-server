@@ -21,6 +21,7 @@ type Draft struct {
 	Revision        string                   `json:"revision,omitempty"`
 	Articles        []wxopen.OfficialArticle `json:"articles"`
 	PlatformDraftID int64                    `json:"platform_draft_id,string,omitempty"`
+	PlatformCurrent bool                     `json:"platform_current,omitempty"`
 }
 
 type DraftInput struct {
@@ -270,8 +271,25 @@ func (s *Service) DeleteDraft(ctx context.Context, scope Scope, id, version stri
 		return err
 	}
 	defer release()
-	if err := s.rejectManagedWechatDraft(ctx, scope.AppID, id); err != nil {
+	platformID, _, err := s.PlatformDraftLink(ctx, scope, id)
+	if err != nil {
 		return err
+	}
+	current := false
+	if platformID != 0 {
+		unlock, err := s.lockDraft(ctx, scope.AppID, localDraftLockKey(platformID))
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		platform, err := s.Jobs.platformDraft(ctx, scope, platformID)
+		if err != nil {
+			return err
+		}
+		current = platform.WechatMediaID == id
+		if current && (platform.Locked || platformPublishing(platform.WechatState) || platform.WechatState == "pushing" || platform.WechatState == "unknown") {
+			return ErrDraftBusy
+		}
 	}
 	if err := s.checkDraftIdle(ctx, scope.AppID, id); err != nil {
 		return err
@@ -289,5 +307,14 @@ func (s *Service) DeleteDraft(ctx context.Context, scope Scope, id, version stri
 		}
 		return struct{}{}, s.Wx.DeleteOfficialDraft(ctx, token, id)
 	})
+	if err != nil || !current {
+		return err
+	}
+	saveCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer stop()
+	_, err = s.Jobs.db.ExecContext(saveCtx, `UPDATE official_platform_draft
+		SET wechat_media_id='',wechat_revision='',wechat_state='',pushed_version=0,pushed_at=NULL,
+			push_error='',failed_article_id='',publish_job_id=0
+		WHERE tenant_id=? AND appid=? AND id=?`, scope.TenantID, scope.AppID, platformID)
 	return err
 }

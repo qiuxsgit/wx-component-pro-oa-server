@@ -107,6 +107,12 @@ func (r *Repository) attachPushMedia(ctx context.Context, scope Scope, id int64,
 	if err != nil {
 		return err
 	}
+	// Keep the created ID even if WeChat readback fails or differs.
+	_, err = tx.ExecContext(ctx, `UPDATE official_platform_draft SET wechat_media_id=?
+		WHERE tenant_id=? AND appid=? AND id=?`, attempt.MediaID, scope.TenantID, scope.AppID, id)
+	if err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -190,15 +196,20 @@ func (r *Repository) savePlatformCoverUpload(ctx context.Context, scope Scope, d
 	return err
 }
 
-func (s *Service) PlatformDraftLink(ctx context.Context, scope Scope, mediaID string) (int64, error) {
+func (s *Service) PlatformDraftLink(ctx context.Context, scope Scope, mediaID string) (int64, bool, error) {
 	if s.Jobs == nil {
-		return 0, nil
+		return 0, false, nil
 	}
-	var id int64
-	err := s.Jobs.db.QueryRowContext(ctx, `SELECT draft_id FROM official_draft_push_link
-		WHERE tenant_id=? AND appid=? AND media_id=?`, scope.TenantID, scope.AppID, mediaID).Scan(&id)
+	var id, tenantID int64
+	var current bool
+	err := s.Jobs.db.QueryRowContext(ctx, `SELECT l.tenant_id,l.draft_id,l.media_id=(`+currentWechatMedia+`)
+		FROM official_draft_push_link l JOIN official_platform_draft ON official_platform_draft.id=l.draft_id
+		WHERE l.appid=? AND l.media_id=?`, scope.AppID, mediaID).Scan(&tenantID, &id, &current)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil
+		return 0, false, nil
 	}
-	return id, err
+	if err == nil && tenantID != scope.TenantID {
+		return 0, false, ErrManagedDraft
+	}
+	return id, current, err
 }

@@ -77,12 +77,11 @@ func (a *API) registerPlatformDrafts(register contentRegister) {
 		}
 		var body struct {
 			Revision string `json:"revision"`
-			ForceNew bool   `json:"force_new"`
 		}
 		if err := bindContent(c, &body); err != nil {
 			return nil, err
 		}
-		return service.PushPlatformDraft(c.Request.Context(), scope, id, body.Revision, body.ForceNew)
+		return service.PushPlatformDraft(c.Request.Context(), scope, id, body.Revision)
 	})
 	write("POST", root+"/:id/push/resolve", "oa.platform_draft.push.resolve", func(c *gin.Context, scope oa.Scope) (any, error) {
 		id, ok := positiveID(c.Param("id"))

@@ -46,7 +46,13 @@ type PlatformDraft struct {
 	wechatRevision string
 }
 
-const platformDraftColumns = "id, version, articles, updated_at, pushed_version, pushed_at, wechat_media_id, wechat_revision, wechat_state, publish_job_id, locked,push_error,failed_article_id"
+// Earlier versions only wrote the platform media ID after successful readback.
+const currentWechatMedia = `CASE WHEN wechat_media_id='' AND wechat_state IN ('conflict','unknown','unconfirmed','pushing')
+	THEN COALESCE((SELECT media_id FROM official_draft_push p
+		WHERE p.draft_id=official_platform_draft.id AND p.tenant_id=official_platform_draft.tenant_id AND p.appid=official_platform_draft.appid
+		ORDER BY p.started_at DESC,p.id DESC LIMIT 1),'') ELSE wechat_media_id END`
+
+const platformDraftColumns = "id, version, articles, updated_at, pushed_version, pushed_at, " + currentWechatMedia + ", wechat_revision, wechat_state, publish_job_id, locked,push_error,failed_article_id"
 
 func scanPlatformDraft(row jobScanner) (PlatformDraft, error) {
 	var draft PlatformDraft

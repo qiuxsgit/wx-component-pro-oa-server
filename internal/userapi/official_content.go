@@ -33,6 +33,7 @@ type contentPageItem struct {
 	ViewURL         string                   `json:"view_url,omitempty"`
 	Articles        []wxopen.OfficialArticle `json:"articles,omitempty"`
 	PlatformDraftID int64                    `json:"platform_draft_id,string,omitempty"`
+	PlatformCurrent bool                     `json:"platform_current,omitempty"`
 }
 
 func (a *API) registerOfficialContent(g *gin.RouterGroup) {
@@ -162,11 +163,12 @@ func (a *API) registerOfficialContent(g *gin.RouterGroup) {
 		}
 		items, _ := data["items"].([]contentPageItem)
 		for i, item := range items {
-			id, err := svc.PlatformDraftLink(c.Request.Context(), scope, item.MediaID)
+			id, current, err := svc.PlatformDraftLink(c.Request.Context(), scope, item.MediaID)
 			if err != nil {
 				return nil, err
 			}
 			items[i].PlatformDraftID = id
+			items[i].PlatformCurrent = current
 		}
 		return data, nil
 	})
@@ -175,7 +177,7 @@ func (a *API) registerOfficialContent(g *gin.RouterGroup) {
 		if err != nil {
 			return result, err
 		}
-		result.PlatformDraftID, err = svc.PlatformDraftLink(c.Request.Context(), scope, result.MediaID)
+		result.PlatformDraftID, result.PlatformCurrent, err = svc.PlatformDraftLink(c.Request.Context(), scope, result.MediaID)
 		return result, err
 	})
 	write("POST", "/drafts", "oa.draft.create", func(c *gin.Context, scope oa.Scope) (any, error) {

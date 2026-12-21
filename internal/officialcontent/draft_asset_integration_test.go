@@ -160,7 +160,7 @@ func TestPushStoresCoverSeparatelyAndReusesLegacyMedia(t *testing.T) {
 
 	push := func() {
 		t.Helper()
-		result, err := s.PushPlatformDraft(ctx, scope, draft.ID, draft.Revision, false)
+		result, err := s.PushPlatformDraft(ctx, scope, draft.ID, draft.Revision)
 		if err != nil || result.WechatState != "failed" || result.Revision != draft.Revision {
 			t.Fatalf("push = %+v, %v", result, err)
 		}

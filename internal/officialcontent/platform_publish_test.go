@@ -43,7 +43,7 @@ func platformPublishFixture(t *testing.T, outcome string) (*Service, Scope, Plat
 	if err != nil {
 		t.Fatal(err)
 	}
-	draft, err = s.PushPlatformDraft(t.Context(), scope, draft.ID, draft.Revision, false)
+	draft, err = s.PushPlatformDraft(t.Context(), scope, draft.ID, draft.Revision)
 	if err != nil || draft.WechatState != "pushed" {
 		t.Fatalf("push: %+v, %v", draft, err)
 	}

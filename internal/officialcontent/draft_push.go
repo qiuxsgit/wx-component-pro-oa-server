@@ -171,7 +171,7 @@ func pushCandidateMatches(attempt pushAttempt, item wxopen.OfficialItem) bool {
 
 func localDraftLockKey(id int64) string { return "platform:" + strconv.FormatInt(id, 10) }
 
-func (s *Service) PushPlatformDraft(ctx context.Context, scope Scope, id int64, version string, forceNew bool) (PlatformDraft, error) {
+func (s *Service) PushPlatformDraft(ctx context.Context, scope Scope, id int64, version string) (PlatformDraft, error) {
 	ctx, cancel := context.WithTimeout(ctx, platformPushTimeout)
 	defer cancel()
 	release, err := s.lockDraft(ctx, scope.AppID, localDraftLockKey(id))
@@ -189,37 +189,36 @@ func (s *Service) PushPlatformDraft(ctx context.Context, scope Scope, id int64, 
 	if draft.Revision != version {
 		return draft, ErrRevision
 	}
-	if draft.PushedRevision == version && draft.WechatState == "pushed" && !forceNew {
+	if draft.PushedRevision == version && draft.WechatState == "pushed" {
 		return draft, nil
 	}
 	if draft.WechatState == "pushing" || draft.WechatState == "unknown" {
 		return s.markPushNeedsReview(ctx, scope, draft)
 	}
-	if draft.WechatState == "conflict" && !forceNew {
-		return draft, nil
-	}
 
 	mediaID := draft.WechatMediaID
 	var current []string
 	var previous pushAttempt
-	if forceNew {
-		mediaID = ""
-	}
 	if mediaID != "" {
 		remote, err := s.GetDraft(ctx, scope.AppID, mediaID)
 		if err != nil {
-			return s.Jobs.setPushState(ctx, scope, id, "conflict", "暂时无法核对微信草稿，请核对后选择推送为新稿", "")
+			return s.Jobs.setPushState(ctx, scope, id, "conflict", "暂时无法核对原微信草稿，请检查微信草稿箱后重试", "")
 		}
 		current = wechatDraftFingerprints(remote.Articles)
 		previous, err = s.Jobs.lastPushForMedia(ctx, scope, id, mediaID)
 		if err != nil {
 			return draft, err
 		}
+		if len(previous.Baseline) == 0 && slices.EqualFunc(previous.Articles, remote.Articles, matchesReadback) {
+			// A previously unconfirmed creation can now be verified.
+			previous.Baseline = current
+			previous.State = "pushed"
+		}
 		if !canUpdatePlatformWechat(current, remote.Articles, previous) {
-			return s.Jobs.setPushState(ctx, scope, id, "conflict", "微信草稿内容已变化，请核对后选择推送为新稿", "")
+			return s.Jobs.setPushState(ctx, scope, id, "conflict", "微信草稿内容已变化。请先核对，恢复原内容或删除当前关联的微信草稿后再推送", "")
 		}
 		if len(current) != len(draft.Articles) {
-			mediaID, current = "", nil
+			return s.Jobs.setPushState(ctx, scope, id, "conflict", "图文篇数已变化。请恢复原篇数，或删除当前关联的微信草稿后再推送", "")
 		}
 	}
 

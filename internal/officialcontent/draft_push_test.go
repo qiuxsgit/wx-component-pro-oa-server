@@ -72,7 +72,7 @@ func TestPushUsesWechatReadbackAsBaseline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	draft, err = s.PushPlatformDraft(ctx, scope, draft.ID, draft.Revision, false)
+	draft, err = s.PushPlatformDraft(ctx, scope, draft.ID, draft.Revision)
 	if err != nil || draft.WechatState != "pushed" || draft.wechatRevision != revision(wechatDraftFingerprints(group.Articles)) {
 		t.Fatalf("readback: %s %s %v", draft.WechatState, draft.PushError, err)
 	}
@@ -146,7 +146,7 @@ func TestPushRecoversPartialWechatUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d, err = s.PushPlatformDraft(ctx, scope, d.ID, d.Revision, false)
+	d, err = s.PushPlatformDraft(ctx, scope, d.ID, d.Revision)
 	if err != nil || d.PushedRevision != d.Revision || d.WechatMediaID != "wechat-draft" {
 		t.Fatalf("first push %+v, %v", d, err)
 	}
@@ -158,12 +158,12 @@ func TestPushRecoversPartialWechatUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	failSecond = true
-	partial, err := s.PushPlatformDraft(ctx, scope, d.ID, d.Revision, false)
+	partial, err := s.PushPlatformDraft(ctx, scope, d.ID, d.Revision)
 	if err != nil || partial.WechatState != "partial" || partial.PushedRevision == partial.Revision {
 		t.Fatalf("partial %+v, %v", partial, err)
 	}
 	failSecond = false
-	final, err := s.PushPlatformDraft(ctx, scope, d.ID, d.Revision, false)
+	final, err := s.PushPlatformDraft(ctx, scope, d.ID, d.Revision)
 	if err != nil || final.PushedRevision != final.Revision || !reflect.DeepEqual(updates, []int{0, 1, 1}) {
 		t.Fatalf("retry %+v, calls %v, %v", final, updates, err)
 	}
@@ -218,7 +218,7 @@ func TestPushRevisionIsStableDuringSave(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := s.PushPlatformDraft(t.Context(), scope, draft.ID, draft.Revision, false)
+	result, err := s.PushPlatformDraft(t.Context(), scope, draft.ID, draft.Revision)
 	if err != nil || result.PushedRevision != draft.Revision || result.Revision != latest.Revision ||
 		result.Articles[0].Title != "推送时另存的版本" {
 		t.Fatalf("concurrent save: %+v, %v (draft %s)", result, err, strconv.FormatInt(draft.ID, 10))
@@ -291,9 +291,24 @@ func TestPushRejectsSecondWriteAfterConflictingReadback(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 {
-		pushed, err := s.PushPlatformDraft(t.Context(), scope, d.ID, d.Revision, false)
-		if err != nil || pushed.WechatState != "conflict" {
+		pushed, err := s.PushPlatformDraft(t.Context(), scope, d.ID, d.Revision)
+		if err != nil || pushed.WechatState != "conflict" || pushed.WechatMediaID != "externally-edited-draft" {
 			t.Fatalf("conflict result: %+v, %v", pushed, err)
+		}
+	}
+	// Simulate older data where only the push attempt recorded the created ID.
+	if _, err := s.Jobs.db.ExecContext(t.Context(), "UPDATE official_platform_draft SET wechat_media_id='' WHERE id=?", d.ID); err != nil {
+		t.Fatal(err)
+	}
+	id, current, err := s.PlatformDraftLink(t.Context(), scope, "externally-edited-draft")
+	if err != nil || id != d.ID || !current {
+		t.Fatalf("legacy link: %d, %t, %v", id, current, err)
+	}
+	remote[0]["title"], _ = json.Marshal(d.Articles[0].Title)
+	for range 2 {
+		pushed, err := s.PushPlatformDraft(t.Context(), scope, d.ID, d.Revision)
+		if err != nil || pushed.WechatState != "pushed" || pushed.WechatMediaID != "externally-edited-draft" {
+			t.Fatalf("retry after recovery: %+v, %v", pushed, err)
 		}
 	}
 	if adds != 1 {
@@ -331,7 +346,7 @@ func TestLegacyPublishFlagsUnresolvedPushMatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	draft, err = s.PushPlatformDraft(ctx, scope, draft.ID, draft.Revision, false)
+	draft, err = s.PushPlatformDraft(ctx, scope, draft.ID, draft.Revision)
 	if err != nil || draft.WechatState != "unknown" {
 		t.Fatalf("lost response: %+v, %v", draft, err)
 	}
@@ -348,6 +363,110 @@ func TestLegacyPublishFlagsUnresolvedPushMatch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+		}
+	}
+}
+
+func TestPushDoesNotCreateAnotherDraftWhenArticleCountChanges(t *testing.T) {
+	s, scope, draft := platformPublishFixture(t, "")
+	ctx := t.Context()
+	edited, err := s.UpdatePlatformDraft(ctx, scope, draft.ID, draft.Revision, draft.Articles[:1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := s.PushPlatformDraft(ctx, scope, draft.ID, edited.Revision)
+	if err != nil || result.WechatState != "conflict" || result.WechatMediaID != draft.WechatMediaID || result.PushedRevision == edited.Revision {
+		t.Fatalf("changed article count: %+v, %v", result, err)
+	}
+}
+
+func TestDeleteLinkedWechatDraft(t *testing.T) {
+	s, scope, draft := platformPublishFixture(t, "")
+	ctx := t.Context()
+	const old = "earlier-media"
+	_, err := s.Jobs.db.ExecContext(ctx, "INSERT INTO official_draft_push_link (id,appid,media_id,tenant_id,draft_id) VALUES (?,?,?,?,?)",
+		-1, scope.AppID, old, scope.TenantID, draft.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var deleted []string
+	articles := []wxopen.OfficialArticle{platformWechatArticle(draft.Articles[0]), platformWechatArticle(draft.Articles[1])}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/cgi-bin/draft/get":
+			_ = json.NewEncoder(w).Encode(wxopen.OfficialArticleGroup{Articles: articles})
+		case "/cgi-bin/draft/delete":
+			var body struct {
+				MediaID string `json:"media_id"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.MediaID == draft.WechatMediaID && len(deleted) == 0 {
+				_, _ = w.Write([]byte(`{"errcode":45009,"errmsg":"quota"}`))
+				return
+			}
+			deleted = append(deleted, body.MediaID)
+			_, _ = w.Write([]byte(`{"errcode":0}`))
+		case "/cgi-bin/draft/add":
+			_, _ = w.Write([]byte(`{"media_id":"replacement"}`))
+		default:
+			t.Errorf("unexpected path: %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	s.Wx = wxopen.NewClient(wxopen.WithBaseURL(server.URL))
+	id := draft.WechatMediaID
+	version := formatDraft(id, articles).Revision
+	other := scope
+	other.TenantID++
+	if err := s.DeleteDraft(ctx, other, id, version); err == nil {
+		t.Fatal("cross-tenant delete succeeded")
+	}
+	if err := s.DeleteDraft(ctx, scope, id, "stale"); !errors.Is(err, ErrRevision) {
+		t.Fatalf("stale delete: %v", err)
+	}
+	release, err := s.lockDraft(ctx, scope.AppID, localDraftLockKey(draft.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = s.DeleteDraft(ctx, scope, id, version)
+	release()
+	if !errors.Is(err, ErrDraftBusy) {
+		t.Fatalf("concurrent delete: %v", err)
+	}
+	if err := s.DeleteDraft(ctx, scope, id, version); err == nil {
+		t.Fatal("WeChat refused deletion")
+	}
+	if err := s.DeleteDraft(ctx, scope, old, formatDraft(old, articles).Revision); err != nil {
+		t.Fatal(err)
+	}
+	current, err := s.GetPlatformDraft(ctx, scope, draft.ID)
+	if err != nil || current.WechatMediaID != id || current.PushedRevision != draft.Revision {
+		t.Fatalf("historical delete changed current draft: %+v, %v", current, err)
+	}
+	if err := s.DeleteDraft(ctx, scope, id, version); err != nil {
+		t.Fatal(err)
+	}
+	current, err = s.GetPlatformDraft(ctx, scope, draft.ID)
+	if err != nil || current.WechatMediaID != "" || current.PushedRevision != "" || current.WechatState != "" ||
+		!reflect.DeepEqual(current.Articles, draft.Articles) || !reflect.DeepEqual(deleted, []string{old, id}) {
+		t.Fatalf("current delete: %+v, %v, deletes %v", current, err, deleted)
+	}
+	replacement, err := s.PushPlatformDraft(ctx, scope, draft.ID, draft.Revision)
+	if err != nil || replacement.WechatMediaID != "replacement" || replacement.WechatState != "pushed" {
+		t.Fatalf("repush: %+v, %v", replacement, err)
+	}
+}
+
+func TestDeleteLinkedDraftBlockedDuringPushOrPublish(t *testing.T) {
+	s, scope, draft := platformPublishFixture(t, "")
+	ctx := t.Context()
+	for _, state := range []string{"pushing", "unknown", "publishing", "publish_unknown"} {
+		if _, err := s.Jobs.setPushState(ctx, scope, draft.ID, state, "", ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.DeleteDraft(ctx, scope, draft.WechatMediaID, "version"); !errors.Is(err, ErrDraftBusy) {
+			t.Fatalf("%s: %v", state, err)
 		}
 	}
 }
