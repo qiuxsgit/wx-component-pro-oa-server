@@ -32,3 +32,7 @@ go build ./...
 ```
 
 集成测试使用已执行初始化 SQL 的一次性 MySQL/Redis，设置 `OA_TEST_MYSQL_DSN`（含 `parseTime=true`）和 `OA_TEST_REDIS_ADDR`，随后运行 `go test -race -tags integration ./...`；测试不请求真实微信。
+
+## 许可证
+
+[AGPL-3.0-only](LICENSE)
