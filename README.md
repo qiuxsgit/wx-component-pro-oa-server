@@ -12,7 +12,7 @@
 
 ## 发布、粉丝与统计升级
 
-新库使用 `sqls/init.sql`。已有 OA 运营库先在该库执行 [publication.sql](sqls/publication.sql)、[fans.sql](sqls/fans.sql)、[analytics.sql](sqls/analytics.sql)，再启动新版 OA。三个脚本只建新表，保留已有发布快照。服务商先提供 `/internal/oa/task-access` 与 `/internal/oa/sync-accounts`，OA 再启动定时任务。最后更新两个工作台。切换期间避免提交运营任务。首次启动后会对符合条件的已授权账号执行粉丝与统计同步，积压的定时任务会自动执行。
+新库由初始化流水线使用 `sqls/init.sql`。现有 OA 库升级时，Jenkins 在集群中使用本次镜像和同一份 AEC 配置启动一次性 Job，按顺序执行 [publication.sql](sqls/publication.sql)、[fans.sql](sqls/fans.sql)、[analytics.sql](sqls/analytics.sql)。这三份脚本只建新表，需 OA 数据库账号具备目标库的 CREATE 权限。禁止本机直连环境库或手工执行 SQL。Job 失败即停止部署，已完成的 DDL 会保留，修正后可重跑流水线。服务商先提供 `/internal/oa/task-access` 与 `/internal/oa/sync-accounts`，OA 再启动定时任务。最后更新两个工作台。切换期间避免提交运营任务。首次启动后会对符合条件的已授权账号执行粉丝与统计同步，积压的定时任务会自动执行。
 
 所有者在微信工作台的团队角色权限中分别授予粉丝查看与管理、群发、图文删除及数据分析权限。已有公开发布权限不会自动获得群发权限。上线前需核对微信实际授权、API 群发保护及现有回调审计、网页授权身份和下游的取关数据清理边界。
 
@@ -20,6 +20,7 @@
 
 | 入口 | 职责 |
 | --- | --- |
+| [cmd/execute-sql/main.go](cmd/execute-sql/main.go) | 仅供流水线在部署前执行镜像中指定的 OA 增量 SQL，出错返回非零状态 |
 | [cmd/server/main.go](cmd/server/main.go) | 装配存储、服务商客户端、HTTP 路由和图片任务 |
 | [internal/httpapi/](internal/httpapi/) 与 [internal/userapi/](internal/userapi/) | 工作台会话交接、运营接口、开放接口与内部回调 |
 | [internal/officialcontent/](internal/officialcontent/)、[officialmenu/](internal/officialmenu/)、[officialreply/](internal/officialreply/) | 素材和发布任务、菜单、自动回复 |

@@ -1,0 +1,42 @@
+package main
+
+import (
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func TestUpgradeScope(t *testing.T) {
+	var order []string
+	err := runScripts("../../sqls", func(script string) error {
+		for _, s := range strings.Split(script, ";") {
+			if strings.TrimSpace(s) == "" {
+				continue
+			}
+			if !strings.Contains(s, "CREATE TABLE IF NOT EXISTS official_") || strings.Contains(s, "USE ") {
+				t.Fatal("expected idempotent OA table creation only")
+			}
+			order = append(order, strings.Fields(strings.SplitN(s, "CREATE TABLE IF NOT EXISTS ", 2)[1])[0])
+		}
+		return nil
+	})
+	want := []string{"official_mass_settings", "official_mass_batch", "official_fan", "official_fan_tag", "official_fan_log", "official_analytics_day"}
+	if err != nil || !reflect.DeepEqual(order, want) {
+		t.Fatal(order, err)
+	}
+}
+
+func TestUpgradeStopsAtFailure(t *testing.T) {
+	calls := 0
+	err := runScripts("../../sqls", func(s string) error {
+		calls++
+		if calls == 2 {
+			return errors.New("test-only database details")
+		}
+		return nil
+	})
+	if calls != 2 || err == nil || !strings.Contains(err.Error(), "fans.sql") || strings.Contains(err.Error(), "test-only") {
+		t.Fatal(calls, err)
+	}
+}
