@@ -11,8 +11,10 @@ RUN CGO_ENABLED=0 go build -trimpath -o /out/oa-server ./cmd/server \
 FROM alpine:3.23
 RUN apk add --no-cache ca-certificates
 COPY --from=build /out/ /usr/local/bin/
-COPY --chmod=0644 sqls/publication.sql sqls/fans.sql sqls/analytics.sql /app/sqls/
+COPY sqls/publication.sql sqls/fans.sql sqls/analytics.sql /app/sqls/
+RUN chmod 0755 /app /app/sqls && chmod 0644 /app/sqls/*.sql
 ENV GIN_MODE=release
 EXPOSE 8084
 USER 65532:65532
+RUN for f in publication fans analytics; do test -r "/app/sqls/$f.sql" || exit 1; done
 ENTRYPOINT ["/usr/local/bin/oa-server"]
