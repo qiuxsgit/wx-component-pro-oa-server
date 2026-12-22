@@ -135,9 +135,13 @@ func (r *Repository) finishPlatformPush(ctx context.Context, scope Scope, id int
 		if err := r.insertPlatformMediaLink(ctx, tx, scope, id, attempt.MediaID); err != nil {
 			return PlatformDraft{}, err
 		}
+		var wechatRevision string
+		if len(attempt.Baseline) > 0 {
+			wechatRevision = revision(attempt.Baseline)
+		}
 		_, err = tx.ExecContext(ctx, `UPDATE official_platform_draft SET pushed_version=?,pushed_at=CURRENT_TIMESTAMP(3),
 			wechat_media_id=?,wechat_revision=?,wechat_state='pushed',push_error='',failed_article_id=''
-			WHERE tenant_id=? AND appid=? AND id=?`, attempt.Version, attempt.MediaID, revision(attempt.Baseline), scope.TenantID, scope.AppID, id)
+			WHERE tenant_id=? AND appid=? AND id=?`, attempt.Version, attempt.MediaID, wechatRevision, scope.TenantID, scope.AppID, id)
 	} else {
 		if state == "abandoned" {
 			state = "unconfirmed"

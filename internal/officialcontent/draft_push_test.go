@@ -51,6 +51,7 @@ func TestPushUsesWechatReadbackAsBaseline(t *testing.T) {
 	article := testPushArticles()[0]
 	article.Content = `<p style="color: #777">正文</p>` + compactLink
 	remote := article
+	remote.Digest = "微信自动生成的摘要"
 	remote.Content = `<section style="margin:0"><p style="color:#777;">正文</p></section>` + compactReadback
 	group := wxopen.OfficialArticleGroup{Articles: []wxopen.OfficialArticle{platformWechatArticle(remote)}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -81,6 +82,66 @@ func TestPushUsesWechatReadbackAsBaseline(t *testing.T) {
 	group.Articles[0] = platformWechatArticle(remote)
 	if _, err := s.SubmitPlatformPublish(ctx, scope, draft.ID, draft.Revision); !errors.Is(err, ErrRevision) {
 		t.Fatalf("published an externally modified draft: %v", err)
+	}
+}
+
+func TestPushSucceedsWhenWechatReadbackFails(t *testing.T) {
+	s, scope := platformDraftFixture(t)
+	var remote wxopen.OfficialArticleGroup
+	var failRead bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/cgi-bin/draft/add":
+			var body struct{ Articles []wxopen.OfficialArticle }
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			remote.Articles = body.Articles
+			failRead = true
+			_, _ = w.Write([]byte(`{"media_id":"readback-test"}`))
+		case "/cgi-bin/draft/update":
+			var body struct{ Articles wxopen.OfficialArticle }
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			remote.Articles[0] = body.Articles
+			failRead = true
+			_, _ = w.Write([]byte(`{"errcode":0}`))
+		case "/cgi-bin/draft/get":
+			if failRead {
+				failRead = false
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(remote)
+		case "/cgi-bin/freepublish/submit":
+			_, _ = w.Write([]byte(`{"publish_id":"900813"}`))
+		case "/cgi-bin/freepublish/get":
+			_, _ = w.Write([]byte(`{"publish_status":1}`))
+		default:
+			t.Errorf("unexpected call: %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	s.Wx, s.Cache = wxopen.NewClient(wxopen.WithBaseURL(server.URL)), cache.NewLocal()
+	s.Profiles, s.Tokens = publishTestAccount{}, publishTestAccount{}
+	scope.Recheck = func(context.Context) error { return nil }
+	ctx := t.Context()
+	d, err := s.CreatePlatformDraft(ctx, scope, testPushArticles()[:1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
+		if i == 1 {
+			d.Articles[0].Title = "新标题"
+			d, err = s.UpdatePlatformDraft(ctx, scope, d.ID, d.Revision, d.Articles)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		d, err = s.PushPlatformDraft(ctx, scope, d.ID, d.Revision)
+		if err != nil || d.WechatState != "pushed" || d.PushedRevision != d.Revision || d.WechatMediaID != "readback-test" || d.PushError != "" {
+			t.Fatalf("push %d: %s %s %v", i, d.WechatState, d.PushError, err)
+		}
+	}
+	if _, err := s.SubmitPlatformPublish(ctx, scope, d.ID, d.Revision); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -261,7 +322,7 @@ func TestPushClearsStaleInFlightStateOnRead(t *testing.T) {
 	}
 }
 
-func TestPushRejectsSecondWriteAfterConflictingReadback(t *testing.T) {
+func TestPushReusesWechatDraftAfterLegacyReadbackConflict(t *testing.T) {
 	s, scope := platformDraftFixture(t)
 	var remote []wxopen.OfficialArticle
 	adds := 0
@@ -290,24 +351,25 @@ func TestPushRejectsSecondWriteAfterConflictingReadback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for range 2 {
-		pushed, err := s.PushPlatformDraft(t.Context(), scope, d.ID, d.Revision)
-		if err != nil || pushed.WechatState != "conflict" || pushed.WechatMediaID != "externally-edited-draft" {
-			t.Fatalf("conflict result: %+v, %v", pushed, err)
-		}
+	pushed, err := s.PushPlatformDraft(t.Context(), scope, d.ID, d.Revision)
+	if err != nil || pushed.WechatState != "pushed" || pushed.PushError != "" || pushed.PushedRevision != d.Revision {
+		t.Fatalf("push: %s %s %v", pushed.WechatState, pushed.PushError, err)
 	}
-	// Simulate older data where only the push attempt recorded the created ID.
-	if _, err := s.Jobs.db.ExecContext(t.Context(), "UPDATE official_platform_draft SET wechat_media_id='' WHERE id=?", d.ID); err != nil {
+	// Old versions recorded the successful write as a conflict, with the ID only on the attempt.
+	if _, err := s.Jobs.db.ExecContext(t.Context(), `UPDATE official_draft_push SET state='conflict',baseline='null' WHERE draft_id=?`, d.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Jobs.db.ExecContext(t.Context(), `UPDATE official_platform_draft SET wechat_media_id='',wechat_state='conflict',
+		pushed_version=0,wechat_revision='',push_error='旧版回读冲突' WHERE id=?`, d.ID); err != nil {
 		t.Fatal(err)
 	}
 	id, current, err := s.PlatformDraftLink(t.Context(), scope, "externally-edited-draft")
 	if err != nil || id != d.ID || !current {
 		t.Fatalf("legacy link: %d, %t, %v", id, current, err)
 	}
-	remote[0]["title"], _ = json.Marshal(d.Articles[0].Title)
 	for range 2 {
 		pushed, err := s.PushPlatformDraft(t.Context(), scope, d.ID, d.Revision)
-		if err != nil || pushed.WechatState != "pushed" || pushed.WechatMediaID != "externally-edited-draft" {
+		if err != nil || pushed.WechatState != "pushed" || pushed.PushError != "" || pushed.WechatMediaID != "externally-edited-draft" {
 			t.Fatalf("retry after recovery: %+v, %v", pushed, err)
 		}
 	}

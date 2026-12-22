@@ -209,16 +209,17 @@ func (s *Service) PushPlatformDraft(ctx context.Context, scope Scope, id int64, 
 		if err != nil {
 			return draft, err
 		}
-		if len(previous.Baseline) == 0 && slices.EqualFunc(previous.Articles, remote.Articles, matchesReadback) {
-			// A previously unconfirmed creation can now be verified.
+		if len(current) != len(draft.Articles) || len(current) != len(previous.Articles) {
+			return s.Jobs.setPushState(ctx, scope, id, "conflict", "图文篇数已变化。请恢复原篇数，或删除当前关联的微信草稿后再推送", "")
+		}
+		// Older versions marked successful writes as conflicts on readback differences.
+		if previous.State == "conflict" || len(previous.Baseline) == 0 &&
+			(previous.State == "pushed" || slices.EqualFunc(previous.Articles, remote.Articles, matchesReadback)) {
 			previous.Baseline = current
 			previous.State = "pushed"
 		}
 		if !canUpdatePlatformWechat(current, remote.Articles, previous) {
 			return s.Jobs.setPushState(ctx, scope, id, "conflict", "微信草稿内容已变化。请先核对，恢复原内容或删除当前关联的微信草稿后再推送", "")
-		}
-		if len(current) != len(draft.Articles) {
-			return s.Jobs.setPushState(ctx, scope, id, "conflict", "图文篇数已变化。请恢复原篇数，或删除当前关联的微信草稿后再推送", "")
 		}
 	}
 
@@ -464,17 +465,11 @@ func (s *Service) sendPlatformPush(ctx context.Context, scope Scope, draft Platf
 			}
 		}
 	}
-	remote, err := s.GetDraft(ctx, scope.AppID, attempt.MediaID)
-	if err != nil || len(remote.Articles) != len(attempt.Articles) {
-		return s.finishPush(ctx, scope, draft.ID, attempt, "unknown", "微信草稿回读待核对", "")
+	// WeChat may rewrite the submitted articles. Read back only to detect later edits.
+	attempt.Baseline = nil
+	if remote, err := s.GetDraft(ctx, scope.AppID, attempt.MediaID); err == nil && len(remote.Articles) == len(attempt.Articles) {
+		attempt.Baseline = wechatDraftFingerprints(remote.Articles)
 	}
-	if !slices.EqualFunc(attempt.Articles, remote.Articles, matchesReadback) {
-		if warning := cardWarning(attempt.Articles, remote.Articles, 0); warning != "" {
-			return s.finishPush(ctx, scope, draft.ID, attempt, "conflict", warning, "")
-		}
-		return s.finishPush(ctx, scope, draft.ID, attempt, "conflict", "微信回读的草稿与本次推送内容不一致", "")
-	}
-	attempt.Baseline = wechatDraftFingerprints(remote.Articles)
 	return s.finishPush(ctx, scope, draft.ID, attempt, "pushed", "", "")
 }
 

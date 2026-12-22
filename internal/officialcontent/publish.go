@@ -50,7 +50,7 @@ func (s *Service) SubmitPublish(ctx context.Context, scope Scope, id, version st
 }
 
 func (s *Service) submitPublish(ctx context.Context, scope Scope, id, version string, platform *PlatformDraft) (PublishJob, error) {
-	if id == "" || version == "" {
+	if id == "" || (platform == nil && version == "") {
 		return PublishJob{}, InputError("缺少草稿标识或版本")
 	}
 	ctx, cancelBudget := context.WithTimeout(ctx, 37*time.Second)
@@ -97,7 +97,8 @@ func (s *Service) submitPublish(ctx context.Context, scope Scope, id, version st
 	if platform == nil && draft.Revision != version {
 		return PublishJob{}, ErrRevision
 	}
-	if platform != nil && revision(wechatDraftFingerprints(draft.Articles)) != platform.wechatRevision {
+	if platform != nil && (len(draft.Articles) != len(platform.Articles) ||
+		platform.wechatRevision != "" && revision(wechatDraftFingerprints(draft.Articles)) != platform.wechatRevision) {
 		return PublishJob{}, ErrRevision
 	}
 	if platform == nil {
