@@ -6,13 +6,18 @@ import (
 	"encoding/xml"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/callback"
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/provider"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/pkg/wxopen"
 )
 
 type PublishJob struct {
+	Delivery
+	private              taskData
+	Version              int                      `json:"version"`
 	ID                   int64                    `json:"id,string"`
 	MediaID              string                   `json:"media_id"`
 	PlatformDraftID      int64                    `json:"platform_draft_id,string,omitempty"`
@@ -34,150 +39,29 @@ type PublishJob struct {
 
 	tenantID        int64
 	appID, revision string
-	version         int
 }
 
 var (
 	ErrPublishResolve = errors.New("只有待核对的发布任务可以解除")
 	ErrPublishRace    = errors.New("发布状态已有更新，请重试")
-	ErrManagedDraft   = errors.New("请在关联的平台草稿处理这篇微信图文")
+	ErrManagedDraft   = errors.New("请核对当前关联的微信草稿版本")
 )
 
 const publishLease = time.Minute
 
-func (s *Service) SubmitPublish(ctx context.Context, scope Scope, id, version string) (PublishJob, error) {
-	return s.submitPublish(ctx, scope, id, version, nil)
-}
-
-func (s *Service) submitPublish(ctx context.Context, scope Scope, id, version string, platform *PlatformDraft) (PublishJob, error) {
-	if id == "" || (platform == nil && version == "") {
-		return PublishJob{}, InputError("缺少草稿标识或版本")
+func (j *PublishJob) leaseExpired() bool {
+	if j.private.NextAt != nil {
+		return time.Since(*j.private.NextAt) >= publishLease
 	}
-	ctx, cancelBudget := context.WithTimeout(ctx, 37*time.Second)
-	defer cancelBudget()
-	unlock, err := s.lockDraft(ctx, scope.AppID, id)
-	if errors.Is(err, ErrDraftBusy) {
-		if active, findErr := s.Jobs.active(ctx, scope.AppID, id); findErr == nil && active.tenantID == scope.TenantID {
-			return active, nil
-		}
-	}
-	if err != nil {
-		return PublishJob{}, err
-	}
-	defer unlock()
-	if platform == nil {
-		if err := s.rejectManagedWechatDraft(ctx, scope.AppID, id); err != nil {
-			return PublishJob{}, err
-		}
-	}
-	active, err := s.Jobs.active(ctx, scope.AppID, id)
-	if err == nil {
-		if active.tenantID != scope.TenantID {
-			return PublishJob{}, ErrDraftBusy
-		}
-		return s.ageJob(ctx, active)
-	}
-	if !errors.Is(err, ErrNotFound) {
-		return PublishJob{}, err
-	}
-	existing, err := s.Jobs.succeeded(ctx, scope, version)
-	if err == nil && existing.MediaID == id {
-		return existing, nil
-	}
-	if err != nil && !errors.Is(err, ErrNotFound) {
-		return PublishJob{}, err
-	}
-	draft, err := s.GetDraft(ctx, scope.AppID, id)
-	if err != nil {
-		if platform != nil && isMissingWechatDraft(err) {
-			return s.startMissingPlatformPublishReview(ctx, scope, *platform)
-		}
-		return PublishJob{}, err
-	}
-	if platform == nil && draft.Revision != version {
-		return PublishJob{}, ErrRevision
-	}
-	if platform != nil && (len(draft.Articles) != len(platform.Articles) ||
-		platform.wechatRevision != "" && revision(wechatDraftFingerprints(draft.Articles)) != platform.wechatRevision) {
-		return PublishJob{}, ErrRevision
-	}
-	if platform == nil {
-		if err := s.rejectUnlinkedPush(ctx, scope, draft); err != nil {
-			return PublishJob{}, err
-		}
-	}
-	token, err := s.token(ctx, scope.AppID, true)
-	if err != nil {
-		return PublishJob{}, err
-	}
-	if err := scope.Recheck(ctx); err != nil {
-		return PublishJob{}, err
-	}
-
-	job := PublishJob{MediaID: id, Status: "submitting", Articles: draft.Articles, SubmittedAt: time.Now().UTC(),
-		tenantID: scope.TenantID, appID: scope.AppID, revision: draft.Revision}
-	if platform != nil {
-		job.PlatformDraftID, job.PlatformRevision = platform.ID, platform.Revision
-	}
-	if err := s.Jobs.create(ctx, &job); err != nil {
-		return PublishJob{}, err
-	}
-
-	submit, stop := context.WithTimeout(ctx, 20*time.Second)
-	var scopeErr error
-	ticket, submitErr := retryOfficial(submit, s, scope.AppID, true, token, func(current string) (wxopen.OfficialPublishTicket, error) {
-		if scopeErr = scope.Recheck(submit); scopeErr != nil {
-			return wxopen.OfficialPublishTicket{}, scopeErr
-		}
-		return s.Wx.SubmitOfficialPublish(submit, current, id)
-	})
-	stop()
-	write, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	var rejected *wxopen.APIError
-	switch {
-	case scopeErr != nil:
-		job.Status = "failed"
-		job.FailureReason = "提交前未能确认公众号归属"
-		now := time.Now().UTC()
-		job.ResultConfirmedAt = &now
-	case errors.As(submitErr, &rejected):
-		job.SubmitCode, job.SubmitMessage = rejected.ErrCode, rejected.ErrMsg
-		job.Status = "failed"
-		now := time.Now().UTC()
-		job.ResultConfirmedAt = &now
-	case submitErr != nil || ticket.PublishID == "":
-		job.Status = "unknown"
-		job.FailureReason = "微信未返回可核对的发布任务 ID，请先检查「微信已发布」"
-	default:
-		job.PublishID, job.MessageDataID = string(ticket.PublishID), string(ticket.MessageDataID)
-		job.SubmitCode, job.SubmitMessage = ticket.Code, ticket.Message
-		job.Status = "processing"
-	}
-	ok, err := s.Jobs.save(write, &job)
-	if err != nil {
-		return PublishJob{}, err
-	}
-	if !ok {
-		return s.Jobs.get(write, scope, job.ID)
-	}
-	if job.Status == "processing" {
-		probe, cancelProbe := context.WithTimeout(ctx, 3*time.Second)
-		defer cancelProbe()
-		if outcome, err := officialCall(probe, s, scope.AppID, true, func(current string) (wxopen.OfficialPublishResult, error) {
-			return s.Wx.GetOfficialPublish(probe, current, job.PublishID)
-		}); err == nil && (outcome.PublishID == "" || string(outcome.PublishID) == job.PublishID) {
-			return s.recordResult(write, job, outcome)
-		}
-	}
-	return job, nil
+	return time.Since(j.SubmittedAt) >= publishLease
 }
 
 func (s *Service) ageJob(ctx context.Context, job PublishJob) (PublishJob, error) {
-	if job.Status != "submitting" || time.Since(job.SubmittedAt) < publishLease {
+	if job.Status != "submitting" || !job.leaseExpired() {
 		return job, nil
 	}
-	job.Status, job.FailureReason = "unknown", "微信提交结果待核对，请检查「微信已发布」"
+	job.reject(nil)
+	job.private.Sending = nil
 	changed, err := s.Jobs.save(ctx, &job)
 	if err != nil || changed {
 		return job, err
@@ -185,13 +69,13 @@ func (s *Service) ageJob(ctx context.Context, job PublishJob) (PublishJob, error
 	return s.Jobs.get(ctx, Scope{TenantID: job.tenantID, AppID: job.appID}, job.ID)
 }
 
-func (s *Service) ListPublishJobs(ctx context.Context, scope Scope, offset, count int) ([]PublishJob, int, error) {
-	jobs, total, err := s.Jobs.list(ctx, scope, offset, count)
+func (s *Service) ListPublishJobs(ctx context.Context, scope Scope, offset, count int, filters ...JobFilter) ([]PublishJob, int, error) {
+	jobs, total, err := s.Jobs.list(ctx, scope, offset, count, filters...)
 	if err != nil {
 		return nil, 0, err
 	}
 	for i, job := range jobs {
-		if job.Status == "submitting" && time.Since(job.SubmittedAt) >= publishLease {
+		if job.Status == "submitting" && job.leaseExpired() {
 			jobs[i].Status = "unknown"
 		}
 	}
@@ -203,11 +87,20 @@ func (s *Service) GetPublishJob(ctx context.Context, scope Scope, id int64) (Pub
 	if err != nil {
 		return job, err
 	}
+	if !job.visible(ctx, scope) {
+		return PublishJob{}, ErrNotFound
+	}
 	return s.ageJob(ctx, job)
 }
 
 func (s *Service) RefreshPublishJob(ctx context.Context, scope Scope, id int64) (PublishJob, error) {
 	job, err := s.GetPublishJob(ctx, scope, id)
+	if err == nil && !job.permits(ctx) {
+		return PublishJob{}, provider.ErrForbidden
+	}
+	if err == nil && job.Mode == "mass" {
+		return s.refreshMass(ctx, job)
+	}
 	if err != nil || job.PublishID == "" {
 		return job, err
 	}
@@ -236,6 +129,9 @@ func (s *Service) ResolvePublishBlock(ctx context.Context, scope Scope, mediaID 
 	if err != nil {
 		return err
 	}
+	if !job.visible(ctx, scope) {
+		return ErrNotFound
+	}
 	job, err = s.ageJob(ctx, job)
 	if err != nil {
 		return err
@@ -245,7 +141,7 @@ func (s *Service) ResolvePublishBlock(ctx context.Context, scope Scope, mediaID 
 }
 
 func (s *Service) resolveJob(ctx context.Context, scope Scope, job PublishJob) (PublishJob, error) {
-	if job.Status != "unknown" || job.ResolvedAt != nil {
+	if job.Mode == "mass" || !job.visible(ctx, scope) || job.Status != "unknown" || job.ResolvedAt != nil {
 		return job, ErrPublishResolve
 	}
 	if err := scope.Recheck(ctx); err != nil {
@@ -315,6 +211,9 @@ func applyPublishResult(job *PublishJob, result wxopen.OfficialPublishResult) bo
 		return false
 	}
 	job.Status = statuses[result.Status]
+	if job.Status == "processing" && job.Mode != "" {
+		job.pollLater()
+	}
 	status := result.Status
 	job.WechatStatus = &status
 	if result.ArticleID != "" {
@@ -358,6 +257,9 @@ func parsePublishEvent(raw []byte) (wxopen.OfficialPublishResult, error) {
 }
 
 func (s *Service) Handle(ctx context.Context, message *callback.Message) error {
+	if strings.EqualFold(message.Event, "MASSSENDJOBFINISH") {
+		return s.receiveMass(ctx, message.AuthorizerAppid, message.Raw)
+	}
 	outcome, err := parsePublishEvent(message.Raw)
 	if err != nil || outcome.PublishID == "" {
 		return err

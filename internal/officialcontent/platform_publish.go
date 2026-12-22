@@ -8,42 +8,9 @@ import (
 	"slices"
 	"time"
 
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/provider"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/pkg/wxopen"
 )
-
-func (s *Service) SubmitPlatformPublish(ctx context.Context, scope Scope, id int64, version string) (PublishJob, error) {
-	release, err := s.lockDraft(ctx, scope.AppID, localDraftLockKey(id))
-	if errors.Is(err, ErrDraftBusy) {
-		if draft, getErr := s.GetPlatformDraft(ctx, scope, id); getErr == nil && draft.Revision == version &&
-			draft.PublishJobID != 0 && platformPublishing(draft.WechatState) {
-			return s.GetPublishJob(ctx, scope, draft.PublishJobID)
-		}
-	}
-	if err != nil {
-		return PublishJob{}, err
-	}
-	defer release()
-	draft, err := s.GetPlatformDraft(ctx, scope, id)
-	if err != nil {
-		return PublishJob{}, err
-	}
-	if draft.Revision != version || draft.PushedRevision != version || draft.WechatMediaID == "" {
-		return PublishJob{}, ErrRevision
-	}
-	if draft.Locked || platformPublishing(draft.WechatState) {
-		return s.GetPublishJob(ctx, scope, draft.PublishJobID)
-	}
-	if draft.WechatState != "pushed" && draft.WechatState != "publish_failed" {
-		return PublishJob{}, ErrDraftBusy
-	}
-	job, err := s.submitPublish(ctx, scope, draft.WechatMediaID, draft.wechatRevision, &draft)
-	if errors.Is(err, ErrRevision) {
-		if _, saveErr := s.Jobs.setPushState(ctx, scope, id, "conflict", "微信草稿内容已经变化，请重新核对推送", ""); saveErr != nil {
-			return job, saveErr
-		}
-	}
-	return job, err
-}
 
 func isMissingWechatDraft(err error) bool {
 	var upstream *wxopen.APIError
@@ -62,7 +29,7 @@ func (s *Service) startMissingPlatformPublishReview(ctx context.Context, scope S
 		return PublishJob{}, err
 	}
 	pushedAt := time.Unix(draft.LastPushedAt, 0).UTC()
-	job := PublishJob{MediaID: draft.WechatMediaID, PlatformDraftID: draft.ID, PlatformRevision: draft.Revision,
+	job := PublishJob{Delivery: Delivery{Mode: "publish", OperatorName: provider.Current(ctx).Actor}, private: taskData{Binding: provider.Current(ctx).Binding, UserID: provider.Current(ctx).UserID}, MediaID: draft.WechatMediaID, PlatformDraftID: draft.ID, PlatformRevision: draft.Revision,
 		Status: "unknown", Articles: attempt.Articles, SubmittedAt: time.Now().UTC(), PublicationNotBefore: &pushedAt,
 		FailureReason: "微信草稿已无法读取，请核对是否已发布",
 		tenantID:      scope.TenantID, appID: scope.AppID, revision: draft.wechatRevision}
@@ -71,6 +38,15 @@ func (s *Service) startMissingPlatformPublishReview(ctx context.Context, scope S
 }
 
 func platformPublishState(job *PublishJob) (string, bool) {
+	if job.Mode == "mass" && job.activeSlot() {
+		return "publishing", false
+	}
+	if job.Status == "partial" {
+		return "published", true
+	}
+	if job.Status == "canceled" {
+		return "pushed", false
+	}
 	for _, article := range job.Articles {
 		if articleText(article, "article_url") != "" {
 			return "published", true
@@ -159,7 +135,7 @@ func (s *Service) ConfirmPlatformPublish(ctx context.Context, scope Scope, jobID
 	if err != nil {
 		return job, err
 	}
-	if job.PlatformDraftID == 0 || job.Status != "unknown" || job.ResolvedAt != nil {
+	if job.Mode == "mass" || job.Status != "unknown" || job.ResolvedAt != nil {
 		return job, ErrPublishResolve
 	}
 	if articleID == "" {
@@ -173,6 +149,9 @@ func (s *Service) ConfirmPlatformPublish(ctx context.Context, scope Scope, jobID
 	}
 	defer release()
 	earliest := job.SubmittedAt
+	if job.ExecutedAt != nil {
+		earliest = *job.ExecutedAt
+	}
 	if job.PublicationNotBefore != nil {
 		earliest = *job.PublicationNotBefore
 	}

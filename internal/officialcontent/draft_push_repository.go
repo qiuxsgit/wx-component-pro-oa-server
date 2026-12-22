@@ -140,7 +140,7 @@ func (r *Repository) finishPlatformPush(ctx context.Context, scope Scope, id int
 			wechatRevision = revision(attempt.Baseline)
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE official_platform_draft SET pushed_version=?,pushed_at=CURRENT_TIMESTAMP(3),
-			wechat_media_id=?,wechat_revision=?,wechat_state='pushed',push_error='',failed_article_id=''
+			wechat_media_id=?,wechat_revision=?,publish_job_id=0,wechat_state='pushed',push_error='',failed_article_id=''
 			WHERE tenant_id=? AND appid=? AND id=?`, attempt.Version, attempt.MediaID, wechatRevision, scope.TenantID, scope.AppID, id)
 	} else {
 		if state == "abandoned" {

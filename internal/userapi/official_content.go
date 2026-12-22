@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"time"
 
@@ -26,6 +27,8 @@ type contentAction func(*gin.Context, oa.Scope) (any, error)
 type contentRegister func(method, path string, permission string, audit string, handle contentAction)
 
 type contentPageItem struct {
+	Restricted      bool                     `json:"restricted,omitempty"`
+	ActiveJobID     int64                    `json:"active_job_id,string,omitempty"`
 	MediaID         string                   `json:"media_id,omitempty"`
 	ArticleID       string                   `json:"article_id,omitempty"`
 	Name            string                   `json:"name,omitempty"`
@@ -71,13 +74,31 @@ func (a *API) registerOfficialContent(g *gin.RouterGroup) {
 		register(method, path, permContentManage, audit, handle)
 	}
 	read("/capabilities", func(c *gin.Context, scope oa.Scope) (any, error) {
-		caps, err := svc.Capabilities(c.Request.Context(), scope.AppID)
+		ctx := c.Request.Context()
+		caps, err := svc.Capabilities(ctx, scope.AppID)
+		access := provider.Current(ctx)
+		mass := oa.Capability{Available: caps.Publish.Available && access.Verified && slices.Contains(access.FuncIDs, 7)}
+		if !mass.Available {
+			mass.Reason = "permission"
+			if !access.Verified {
+				mass.Reason = "unverified"
+			}
+			if caps.Publish.Available {
+				caps.Publish = mass
+			}
+		}
 		return struct {
+			Mass           oa.Capability `json:"mass"`
+			Verified       bool          `json:"verified"`
+			ServiceAccount bool          `json:"service_account"`
 			oa.Capabilities
 			AI oa.Capability `json:"ai"`
-		}{caps, aiCapability(c.Request.Context())}, err
+		}{mass, access.Verified, access.ServiceAccount, caps, aiCapability(ctx)}, err
 	})
 	a.registerPlatformDrafts(register)
+	a.registerFans(register)
+	a.registerDelivery(register)
+	a.registerAnalytics(register)
 	a.registerOfficialImages(register)
 	type listContent func(context.Context, string, int, int) (wxopen.OfficialPage, error)
 	list := func(c *gin.Context, scope oa.Scope, fetch listContent) (gin.H, error) {
@@ -164,11 +185,23 @@ func (a *API) registerOfficialContent(g *gin.RouterGroup) {
 		items, _ := data["items"].([]contentPageItem)
 		for i, item := range items {
 			id, current, err := svc.PlatformDraftLink(c.Request.Context(), scope, item.MediaID)
+			if errors.Is(err, oa.ErrManagedDraft) {
+				items[i].Restricted = true
+				continue
+			}
 			if err != nil {
 				return nil, err
 			}
 			items[i].PlatformDraftID = id
 			items[i].PlatformCurrent = current
+			items[i].ActiveJobID, err = svc.ActiveJob(c.Request.Context(), scope, item.MediaID)
+			if errors.Is(err, oa.ErrDraftBusy) {
+				items[i].Restricted = true
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
 		}
 		return data, nil
 	})
@@ -177,7 +210,7 @@ func (a *API) registerOfficialContent(g *gin.RouterGroup) {
 		if err != nil {
 			return result, err
 		}
-		result.PlatformDraftID, result.PlatformCurrent, err = svc.PlatformDraftLink(c.Request.Context(), scope, result.MediaID)
+		err = svc.DraftStatus(c.Request.Context(), scope, &result)
 		return result, err
 	})
 	write("POST", "/drafts", "oa.draft.create", func(c *gin.Context, scope oa.Scope) (any, error) {
@@ -197,16 +230,15 @@ func (a *API) registerOfficialContent(g *gin.RouterGroup) {
 	write("DELETE", "/drafts", "oa.draft.delete", func(c *gin.Context, scope oa.Scope) (any, error) {
 		return nil, svc.DeleteDraft(c.Request.Context(), scope, c.Query("media_id"), c.Query("revision"))
 	})
-	register("POST", "/publish-jobs", permPublish, "oa.publish.submit", func(c *gin.Context, scope oa.Scope) (any, error) {
-		var input struct {
-			MediaID  string `json:"media_id"`
-			Revision string `json:"revision"`
-		}
+	register("POST", "/publish-jobs", permMember, "oa.publish.submit", func(c *gin.Context, scope oa.Scope) (any, error) {
+		var input oa.PublishInput
 		if err := bindContent(c, &input); err != nil {
 			return nil, err
 		}
-		job, err := svc.SubmitPublish(c.Request.Context(), scope, input.MediaID, input.Revision)
-		detail := map[string]any{"media_id": input.MediaID}
+		ctx := c.Request.Context()
+		scope = publicationScope(ctx, scope, input.Mode, input.Audience.Kind)
+		job, err := svc.StartPublication(ctx, scope, input)
+		detail := map[string]any{"media_id": input.MediaID, "mode": input.Mode}
 		if err == nil {
 			detail["job_id"], detail["status"] = strconv.FormatInt(job.ID, 10), job.Status
 		}
@@ -215,7 +247,7 @@ func (a *API) registerOfficialContent(g *gin.RouterGroup) {
 	})
 	read("/publish-jobs", func(c *gin.Context, scope oa.Scope) (any, error) {
 		offset, limit := contentPagination(c)
-		items, total, err := svc.ListPublishJobs(c.Request.Context(), scope, offset, limit)
+		items, total, err := svc.ListPublishJobs(c.Request.Context(), scope, offset, limit, oa.JobFilter{Query: c.Query("q"), Mode: c.Query("mode"), Status: c.Query("status"), From: c.Query("from"), To: c.Query("to")})
 		return gin.H{"items": items, "total": total}, err
 	})
 	type jobAction func(context.Context, oa.Scope, int64) (oa.PublishJob, error)
@@ -239,22 +271,36 @@ func (a *API) registerOfficialContent(g *gin.RouterGroup) {
 	read("/publish-jobs/:job_id", job(svc.GetPublishJob))
 	register("POST", "/publish-jobs/:job_id/refresh", permMember, "oa.publish.refresh", job(svc.RefreshPublishJob))
 	resolveJob := job(svc.ResolvePublishJob)
-	register("POST", "/publish-jobs/:job_id/resolve", permPublish, "oa.publish.resolve", func(c *gin.Context, scope oa.Scope) (any, error) {
-		if c.Request.ContentLength == 0 {
-			return resolveJob(c, scope)
+	register("POST", "/publish-jobs/:job_id/resolve", permMember, "oa.publish.resolve", func(c *gin.Context, scope oa.Scope) (any, error) {
+		id, ok := positiveID(c.Param("job_id"))
+		if !ok {
+			return nil, oa.ErrNotFound
 		}
-		var input struct {
-			ArticleID string `json:"article_id"`
-		}
-		if err := bindContent(c, &input); err != nil {
+		ctx := c.Request.Context()
+		j, err := svc.GetPublishJob(ctx, scope, id)
+		if err != nil {
 			return nil, err
 		}
-		if input.ArticleID == "" {
+		var in struct {
+			ArticleID string `json:"article_id"`
+			MsgID     string `json:"msg_id"`
+		}
+		if c.Request.ContentLength != 0 {
+			if err = bindContent(c, &in); err != nil {
+				return nil, err
+			}
+		}
+		scope = publicationScope(ctx, scope, j.Mode, "")
+		if j.Mode == "mass" {
+			return svc.ResolveMass(ctx, scope, j, in.MsgID)
+		}
+		if !slices.Contains(provider.Current(ctx).Permissions, permPublish) {
+			return nil, provider.ErrForbidden
+		}
+		if in.ArticleID == "" {
 			return resolveJob(c, scope)
 		}
-		return job(func(ctx context.Context, scope oa.Scope, id int64) (oa.PublishJob, error) {
-			return svc.ConfirmPlatformPublish(ctx, scope, id, input.ArticleID)
-		})(c, scope)
+		return svc.ConfirmPlatformPublish(ctx, scope, id, in.ArticleID)
 	})
 	register("POST", "/publish-block/resolve", permPublish, "oa.publish.block.resolve", func(c *gin.Context, scope oa.Scope) (any, error) {
 		var input struct {

@@ -25,6 +25,15 @@ func menuDraftHigh(ctx context.Context, db interface {
 
 // EnsureSequences raises OA's 1/1 idgen counters before accepting operations writes.
 func EnsureSequences(ctx context.Context, db *sql.DB, rdb *redis.Client) error {
+	for _, name := range []string{"official_fan", "official_fan_tag", "official_fan_log", "official_mass_settings", "official_mass_batch", "official_analytics_day"} {
+		var high int64
+		if err := db.QueryRowContext(ctx, "SELECT COALESCE(MAX(id),0) FROM "+name).Scan(&high); err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		if _, err := raise(ctx, rdb, "wxcp:oa:idseq:"+name, high, true); err != nil {
+			return err
+		}
+	}
 	return Sequences(ctx, db, rdb, nil, nil, true, io.Discard)
 }
 

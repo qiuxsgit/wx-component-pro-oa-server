@@ -5,8 +5,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
+	"time"
 
 	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/provider"
 	"github.com/go-sql-driver/mysql"
 )
 
@@ -23,7 +26,7 @@ func (r *Repository) create(ctx context.Context, job *PublishJob) error {
 		return err
 	}
 	job.ID = id
-	payload, err := json.Marshal(job)
+	payload, err := marshalTask(job)
 	if err != nil {
 		return err
 	}
@@ -35,9 +38,9 @@ func (r *Repository) create(ctx context.Context, job *PublishJob) error {
 	if job.PlatformDraftID != 0 {
 		state, _ := platformPublishState(job)
 		changed, err := tx.ExecContext(ctx, `UPDATE official_platform_draft SET wechat_state=?,publish_job_id=?
-			WHERE tenant_id=? AND appid=? AND id=? AND version=? AND pushed_version=version AND locked=0
+			WHERE tenant_id=? AND appid=? AND id=? AND pushed_version=? AND version=? AND locked=0
 			AND wechat_state IN ('pushed','publish_failed') AND wechat_media_id=?`,
-			state, job.ID, job.tenantID, job.appID, job.PlatformDraftID, job.PlatformRevision, job.MediaID)
+			state, job.ID, job.tenantID, job.appID, job.PlatformDraftID, job.PlatformRevision, firstVersion(job), job.MediaID)
 		if err != nil {
 			return err
 		}
@@ -49,9 +52,13 @@ func (r *Repository) create(ctx context.Context, job *PublishJob) error {
 			return ErrRevision
 		}
 	}
+	var slot any
+	if job.activeSlot() {
+		slot = revision(job.MediaID)
+	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO official_publish_job
 		(id, tenant_id, appid, draft_revision, active_draft_hash, status, submitted_at, payload)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, id, job.tenantID, job.appID, job.revision, revision(job.MediaID), job.Status, job.SubmittedAt.UTC(), payload)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, id, job.tenantID, job.appID, job.revision, slot, job.Status, job.SubmittedAt.UTC(), payload)
 	var duplicate *mysql.MySQLError
 	if errors.As(err, &duplicate) && duplicate.Number == 1062 {
 		return ErrDraftBusy
@@ -66,17 +73,29 @@ type jobScanner interface{ Scan(...any) error }
 
 const jobColumns = "tenant_id, appid, draft_revision, version, payload"
 
+func firstVersion(j *PublishJob) string {
+	if j.private.Confirmed != "" {
+		return j.private.Confirmed
+	}
+	return j.PlatformRevision
+}
+
 func scanJob(row jobScanner) (PublishJob, error) {
 	var job PublishJob
 	var payload []byte
-	err := row.Scan(&job.tenantID, &job.appID, &job.revision, &job.version, &payload)
+	var version int
+	err := row.Scan(&job.tenantID, &job.appID, &job.revision, &version, &payload)
 	if errors.Is(err, sql.ErrNoRows) {
 		return job, ErrNotFound
 	}
 	if err != nil {
 		return job, err
 	}
-	return job, json.Unmarshal(payload, &job)
+	rec := taskRecord{PublishJob: &job}
+	err = json.Unmarshal(payload, &rec)
+	job.private = rec.Task
+	job.Version = version
+	return job, err
 }
 
 func (r *Repository) active(ctx context.Context, appID, mediaID string) (PublishJob, error) {
@@ -96,12 +115,17 @@ func (r *Repository) byPublishID(ctx context.Context, appID, publishID string) (
 }
 
 func (r *Repository) save(ctx context.Context, job *PublishJob) (bool, error) {
-	payload, err := json.Marshal(job)
+	if !job.activeSlot() {
+		job.private.Audience.OpenIDs = nil
+		job.private.Sending = nil
+		job.private.NextAt = nil
+	}
+	payload, err := marshalTask(job)
 	if err != nil {
 		return false, err
 	}
 	var slot, publishID any
-	if job.Status == "submitting" || job.Status == "processing" || job.Status == "unknown" && job.ResolvedAt == nil {
+	if job.activeSlot() {
 		slot = revision(job.MediaID)
 	}
 	if job.PublishID != "" {
@@ -113,7 +137,7 @@ func (r *Repository) save(ctx context.Context, job *PublishJob) (bool, error) {
 	}
 	defer tx.Rollback() //nolint:errcheck // No-op after commit.
 	result, err := tx.ExecContext(ctx, `UPDATE official_publish_job SET status=?, payload=?, publish_id=?, active_draft_hash=?, version=version+1
-		WHERE id=? AND version=?`, job.Status, payload, publishID, slot, job.ID, job.version)
+		WHERE id=? AND version=?`, job.Status, payload, publishID, slot, job.ID, job.Version)
 	if err != nil {
 		return false, err
 	}
@@ -124,27 +148,69 @@ func (r *Repository) save(ctx context.Context, job *PublishJob) (bool, error) {
 	}
 	if job.PlatformDraftID != 0 {
 		state, locked := platformPublishState(job)
-		_, err = tx.ExecContext(ctx, `UPDATE official_platform_draft SET wechat_state=?,locked=locked OR ?
-			WHERE tenant_id=? AND appid=? AND id=? AND (publish_job_id=? OR (? AND wechat_media_id=?))`,
-			state, locked, job.tenantID, job.appID, job.PlatformDraftID, job.ID, locked, job.MediaID)
+		_, err = tx.ExecContext(ctx, `UPDATE official_platform_draft SET wechat_state=?, locked=locked OR (? AND version=?)
+			WHERE tenant_id=? AND appid=? AND id=? AND publish_job_id=? AND wechat_media_id=? AND pushed_version=?`,
+			state, locked, job.PlatformRevision, job.tenantID, job.appID, job.PlatformDraftID, job.ID, job.MediaID, job.PlatformRevision)
 		if err != nil {
+			return false, err
+		}
+	}
+	if job.Mode == "mass" && job.Status == "processing" {
+		if err := r.attachBatch(ctx, tx, job); err != nil {
 			return false, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}
-	job.version++
+	job.Version++
 	return true, nil
 }
 
-func (r *Repository) list(ctx context.Context, scope Scope, offset, count int) ([]PublishJob, int, error) {
-	const predicate = " FROM official_publish_job WHERE tenant_id=? AND appid=?"
+type JobFilter struct{ Query, Mode, Status, From, To string }
+
+func (r *Repository) list(ctx context.Context, scope Scope, offset, count int, filters ...JobFilter) ([]PublishJob, int, error) {
+	predicate := " FROM official_publish_job WHERE tenant_id=? AND appid=?"
+	args := []any{scope.TenantID, scope.AppID}
+	if b := provider.Current(ctx).Binding; b != "" {
+		predicate += " AND (payload->>'$._task.Binding' IS NULL OR payload->>'$._task.Binding' IN ('',?))"
+		args = append(args, b)
+	}
+	if len(filters) > 0 {
+		f := filters[0]
+		if f.Query != "" {
+			predicate += " AND (id=CAST(? AS UNSIGNED) OR JSON_SEARCH(payload,'one',?,NULL,'$.articles[*].title') IS NOT NULL)"
+			args = append(args, f.Query, "%"+strings.ReplaceAll(strings.ReplaceAll(f.Query, "%", "\\%"), "_", "\\_")+"%")
+		}
+		if f.Mode != "" {
+			predicate += " AND COALESCE(payload->>'$.mode','publish')=?"
+			args = append(args, f.Mode)
+		}
+		if f.Status != "" {
+			predicate += " AND status=?"
+			args = append(args, f.Status)
+		}
+		for i, v := range []string{f.From, f.To} {
+			if v != "" {
+				stamp, err := time.ParseInLocation("2006-01-02", v, time.FixedZone("CST", 8*3600))
+				if err != nil {
+					return nil, 0, InputError("日期格式不正确")
+				}
+				if i == 0 {
+					predicate += " AND submitted_at>=?"
+				} else {
+					predicate += " AND submitted_at<?"
+					stamp = stamp.AddDate(0, 0, 1)
+				}
+				args = append(args, stamp.UTC())
+			}
+		}
+	}
 	var total int
-	if err := r.db.QueryRowContext(ctx, "SELECT COUNT(*)"+predicate, scope.TenantID, scope.AppID).Scan(&total); err != nil {
+	if err := r.db.QueryRowContext(ctx, "SELECT COUNT(*)"+predicate, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	rows, err := r.db.QueryContext(ctx, "SELECT "+jobColumns+predicate+" ORDER BY submitted_at DESC, id DESC LIMIT ? OFFSET ?", scope.TenantID, scope.AppID, count, offset)
+	rows, err := r.db.QueryContext(ctx, "SELECT "+jobColumns+predicate+" ORDER BY submitted_at DESC, id DESC LIMIT ? OFFSET ?", append(args, count, offset)...)
 	if err != nil {
 		return nil, 0, err
 	}

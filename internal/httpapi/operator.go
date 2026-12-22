@@ -64,7 +64,7 @@ func operatorRoutes(group *gin.RouterGroup, sessions Sessions) *gin.RouterGroup 
 	g.GET("/context", func(c *gin.Context) {
 		op := Operator(c)
 		c.JSON(http.StatusOK, gin.H{
-			"operator_id": op.OperatorID, "can_manage_keys": op.CanManageKeys, "accounts": op.Accounts,
+			"permissions": op.Permissions, "operator_id": op.OperatorID, "can_manage_keys": op.CanManageKeys, "accounts": op.Accounts,
 			"nickname": op.Nickname, "phone_masked": op.PhoneMasked, "workspace_name": op.WorkspaceName,
 		})
 	})

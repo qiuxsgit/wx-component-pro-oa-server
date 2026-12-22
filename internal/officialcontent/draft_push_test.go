@@ -77,10 +77,11 @@ func TestPushUsesWechatReadbackAsBaseline(t *testing.T) {
 	if err != nil || draft.WechatState != "pushed" || draft.wechatRevision != revision(wechatDraftFingerprints(group.Articles)) {
 		t.Fatalf("readback: %s %s %v", draft.WechatState, draft.PushError, err)
 	}
+	selected := formatDraft(draft.WechatMediaID, group.Articles)
 	// A later change on WeChat must still stop publication, even if it only affects layout.
 	remote.Content = "<section style='color:red'>" + remote.Content + "</section>"
 	group.Articles[0] = platformWechatArticle(remote)
-	if _, err := s.SubmitPlatformPublish(ctx, scope, draft.ID, draft.Revision); !errors.Is(err, ErrRevision) {
+	if _, err := s.StartPublication(publishContext(ctx), scope, PublishInput{MediaID: selected.MediaID, Revision: selected.Revision}); !errors.Is(err, ErrRevision) {
 		t.Fatalf("published an externally modified draft: %v", err)
 	}
 }
@@ -140,7 +141,7 @@ func TestPushSucceedsWhenWechatReadbackFails(t *testing.T) {
 			t.Fatalf("push %d: %s %s %v", i, d.WechatState, d.PushError, err)
 		}
 	}
-	if _, err := s.SubmitPlatformPublish(ctx, scope, d.ID, d.Revision); err != nil {
+	if _, err := submitWechatFixture(t, s, scope, d); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -417,7 +418,7 @@ func TestLegacyPublishFlagsUnresolvedPushMatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 {
-		if _, err := s.SubmitPublish(ctx, scope, remote.MediaID, remote.Revision); !errors.Is(err, ErrManagedDraft) {
+		if _, err := s.StartPublication(publishContext(ctx), scope, PublishInput{MediaID: remote.MediaID, Revision: remote.Revision}); !errors.Is(err, ErrManagedDraft) {
 			t.Fatalf("unverified remote draft can publish: %v", err)
 		}
 		if draft.WechatState == "unknown" {

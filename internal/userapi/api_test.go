@@ -76,11 +76,16 @@ func TestOfficialContentAccountScopeAndPermissions(t *testing.T) {
 	if got.Code != 200 || !strings.Contains(string(got.Data), `"publish":{"available":false,"reason":"permission"}`) || !strings.Contains(string(got.Data), `"ai":{"available":false,"reason":"not_configured"}`) {
 		t.Fatalf("capabilities %s", got.Data)
 	}
+	old := httptest.NewRecorder()
+	router.ServeHTTP(old, httptest.NewRequest("POST", base+"/content/platform-drafts/3/publish", nil))
+	if old.Code != 404 {
+		t.Fatal("platform publish route must be removed", old.Code)
+	}
 	a.AIAvailable = true
 	if got := request(t, router, a, "GET", caps, "", true); !strings.Contains(string(got.Data), `"ai":{"available":true}`) {
 		t.Fatalf("capabilities %s", got.Data)
 	}
-	for _, endpoint := range []string{"/drafts", "/publish-jobs", "/platform-drafts", "/platform-drafts/3/publish"} {
+	for _, endpoint := range []string{"/drafts", "/publish-jobs", "/platform-drafts", "/mass-preview", "/publish-audience", "/mass-settings", "/published/delete"} {
 		if got := request(t, router, a, "POST", base+"/content"+endpoint, "{}", true); got.SubCode != 40301 {
 			t.Fatalf("%s %+v", endpoint, got)
 		}

@@ -186,7 +186,7 @@ func (c *Client) CurrentMenu(ctx context.Context, token string) (CurrentMenu, er
 }
 
 func (c *Client) CreateMenu(ctx context.Context, token string, buttons []MenuButton) error {
-	return c.menuWrite(ctx, token, "menu/create", Menu{Button: buttons})
+	return c.officialWrite(ctx, token, "menu/create", Menu{Button: buttons})
 }
 
 func (c *Client) AddConditional(ctx context.Context, token string, buttons []MenuButton, rule MenuRule) (OfficialID, error) {
@@ -204,7 +204,7 @@ func (c *Client) AddConditional(ctx context.Context, token string, buttons []Men
 }
 
 func (c *Client) DeleteConditional(ctx context.Context, token string, id OfficialID) error {
-	return c.menuWrite(ctx, token, "menu/delconditional", map[string]OfficialID{"menuid": id})
+	return c.officialWrite(ctx, token, "menu/delconditional", map[string]OfficialID{"menuid": id})
 }
 
 func (c *Client) DeleteMenu(ctx context.Context, token string) error {
@@ -225,7 +225,7 @@ func (c *Client) DeleteMenu(ctx context.Context, token string) error {
 		defer single.CloseIdleConnections()
 	}
 	once := Client{baseURL: c.baseURL, hc: &hc}
-	return once.menuWrite(ctx, token, "menu/delete", nil)
+	return once.officialWrite(ctx, token, "menu/delete", nil)
 }
 
 func (c *Client) TryMatch(ctx context.Context, token, userID string) (Menu, error) {
@@ -257,7 +257,7 @@ func (c *Client) MenuTags(ctx context.Context, token string) ([]MenuTag, error) 
 	return out.Tags, nil
 }
 
-func (c *Client) menuWrite(ctx context.Context, token, endpoint string, input any) error {
+func (c *Client) officialWrite(ctx context.Context, token, endpoint string, input any) error {
 	var out struct {
 		Code *int `json:"errcode"`
 	}

@@ -108,6 +108,12 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 		ErrMsg  json.RawMessage `json:"errmsg"`
 	}
 	if err := json.Unmarshal(raw, &probe); err == nil && probe.ErrCode != 0 {
+		// 同一 clientmsgid 的重复请求会携带原任务号，供调用方查单。
+		if ticket, ok := out.(*MassTicket); ok && probe.ErrCode == 45065 {
+			if json.Unmarshal(raw, ticket) == nil && ticket.MsgID != "" {
+				return nil
+			}
+		}
 		apiErr := &APIError{ErrCode: probe.ErrCode}
 		// errmsg 格式异常时，仍保留有效的微信错误码。
 		_ = json.Unmarshal(probe.ErrMsg, &apiErr.ErrMsg)

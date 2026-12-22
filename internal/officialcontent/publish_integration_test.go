@@ -75,7 +75,7 @@ func TestPublishTransactions(t *testing.T) {
 	}
 	first := make(chan submitted, 1)
 	go func() {
-		job, err := svc.SubmitPublish(ctx, scope, draft.MediaID, draft.Revision)
+		job, err := svc.StartPublication(publishContext(ctx), scope, PublishInput{MediaID: draft.MediaID, Revision: draft.Revision})
 		first <- submitted{job, err}
 	}()
 	select {
@@ -85,7 +85,7 @@ func TestPublishTransactions(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for WeChat request")
 	}
-	duplicate, secondErr := svc.SubmitPublish(ctx, scope, draft.MediaID, draft.Revision)
+	duplicate, secondErr := svc.StartPublication(publishContext(ctx), scope, PublishInput{MediaID: draft.MediaID, Revision: draft.Revision})
 	close(release)
 	result := <-first
 	if secondErr != nil || result.err != nil || result.job.ID != duplicate.ID || submissions.Load() != 1 || result.job.Status != "processing" {
@@ -112,23 +112,26 @@ func TestPublishTransactions(t *testing.T) {
 	}
 
 	mode.Store(1)
-	unknown, err := svc.SubmitPublish(ctx, scope, draft.MediaID, draft.Revision)
+	unknown, err := svc.StartPublication(publishContext(ctx), scope, PublishInput{MediaID: draft.MediaID, Revision: draft.Revision})
 	if err != nil || unknown.Status != "unknown" || submissions.Load() != 2 {
 		t.Fatalf("ambiguous submission: %+v %v", unknown, err)
 	}
-	again, err := svc.SubmitPublish(ctx, scope, draft.MediaID, draft.Revision)
+	again, err := svc.StartPublication(publishContext(ctx), scope, PublishInput{MediaID: draft.MediaID, Revision: draft.Revision})
 	if err != nil || again.ID != unknown.ID || submissions.Load() != 2 {
 		t.Fatalf("ambiguous submission was retried: %+v %v", again, err)
 	}
 	if _, err := svc.GetPublishJob(ctx, foreign, unknown.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("old tenant record was visible: %v", err)
 	}
-	if err := svc.ResolvePublishBlock(ctx, foreign, draft.MediaID); err != nil {
+	if err := svc.ResolvePublishBlock(ctx, foreign, draft.MediaID); err == nil {
+		t.Fatal("different tenant released publication")
+	}
+	if err := svc.ResolvePublishBlock(ctx, scope, draft.MediaID); err != nil {
 		t.Fatal(err)
 	}
 	mode.Store(2)
-	next, err := svc.SubmitPublish(ctx, foreign, draft.MediaID, draft.Revision)
-	if err != nil || next.Status != "failed" || next.SubmitCode != 45009 || submissions.Load() != 3 {
+	next, err := svc.StartPublication(publishContext(ctx), foreign, PublishInput{MediaID: draft.MediaID, Revision: draft.Revision})
+	if err != nil || next.Status != "paused" || next.private.Retries != 0 || next.SubmitCode != 45009 || submissions.Load() != 3 {
 		t.Fatalf("new tenant attempt after resolution: %+v %v", next, err)
 	}
 }

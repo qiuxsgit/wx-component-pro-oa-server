@@ -39,3 +39,50 @@ func TestSessionUsesSignedBody(t *testing.T) {
 		t.Fatalf("session: %+v, %v", got, err)
 	}
 }
+
+func TestOfflineAccess(t *testing.T) {
+	const secret = "test-only credential"
+	count := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		sig, err := accesskey.Parse(r.Header, time.Now())
+		if r.Header.Get("Cookie") != "" || err != nil || !sig.Verify(r, body, secret) {
+			t.Error("invalid signature")
+		}
+		switch r.URL.Path {
+		case "/api/v1/internal/oa/task-access":
+			if string(body) != `{"tenant_id":"42","appid":"wx1","binding":"bind","user_id":"9"}` {
+				t.Error(string(body))
+			}
+			count++
+			keys := `["oa.mass.send"]`
+			if count > 1 {
+				keys = "[]"
+			}
+			_, _ = fmt.Fprintf(w, `{"code":200,"data":{"operator_id":"9","binding":"bind","actor":"周","func_ids":[7],"verified":true,"service_account":true,"permissions":%s}}`, keys)
+		case "/api/v1/internal/oa/account":
+			if string(body) != `{"tenant_id":"42","appid":"wx1","capability":"operations","binding":"bind"}` {
+				t.Error(string(body))
+			}
+			_, _ = io.WriteString(w, `{"code":200,"data":{"component_appid":"cmp","binding":"bind","func_ids":[7],"verified":true,"service_account":true}}`)
+		default:
+			t.Errorf("unexpected request to %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client, err := New(server.URL, "ak_test", secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := client.TaskAccess(t.Context(), 42, 9, "wx1", "bind")
+	if err != nil || !a.Verified || !a.ServiceAccount || a.Actor != "周" || a.UserID != 9 || len(a.Permissions) != 1 || a.Session != "" || len(a.FuncIDs) != 1 {
+		t.Fatalf("%+v %v", a, err)
+	}
+	if err := a.Check(t.Context(), "oa.mass.send"); err != ErrForbidden {
+		t.Fatal("permission revoked", err)
+	}
+	b, err := client.AccountAccess(t.Context(), 42, "wx1", "bind")
+	if err != nil || !b.Verified || !b.ServiceAccount || b.UserID != 0 || len(b.Permissions) != 0 || b.Session != "" || len(b.FuncIDs) != 1 || b.Check(t.Context(), "") == nil {
+		t.Fatalf("%+v %v", b, err)
+	}
+}

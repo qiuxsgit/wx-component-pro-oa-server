@@ -13,11 +13,12 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/oaedit"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/officialcontent"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/officialreply"
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/provider"
 	"github.com/gin-gonic/gin"
 )
 
 // RegisterInternal receives only signed, non-replayed provider requests on internal routes.
-func RegisterInternal(r *gin.Engine, key, secret string, mc cache.Cache, content *officialcontent.Service, replies officialreply.Handler, images officialcontent.ImageJobs) {
+func RegisterInternal(r *gin.Engine, key, secret string, mc cache.Cache, content *officialcontent.Service, replies officialreply.Handler, images officialcontent.ImageJobs, client *provider.Client) {
 	g := r.Group("/internal/oa", noStore, func(c *gin.Context) {
 		sig, err := accesskey.Parse(c.Request.Header, time.Now())
 		if err != nil || sig.Key != key || c.Request.URL.RawQuery != "" || c.Request.URL.ForceQuery {
@@ -46,6 +47,21 @@ func RegisterInternal(r *gin.Engine, key, secret string, mc cache.Cache, content
 			return nil, officialcontent.ErrNotFound
 		}
 		return struct{}{}, content.Handle(ctx, &in)
+	}))
+	g.POST("/fans", signedHandler(func(ctx context.Context, in struct {
+		TenantID int64
+		Binding  string
+		Message  callback.Message
+	}) (any, error) {
+		scope := officialcontent.Scope{TenantID: in.TenantID, AppID: in.Message.AuthorizerAppid}
+		if scope.AppID == "" || scope.TenantID <= 0 || in.Binding == "" {
+			return nil, officialcontent.ErrNotFound
+		}
+		a, err := client.AccountAccess(ctx, scope.TenantID, scope.AppID, in.Binding)
+		if err != nil {
+			return nil, err
+		}
+		return struct{}{}, content.HandleFanEvent(provider.WithAccess(ctx, a), scope, &in.Message)
 	}))
 	g.POST("/reply", signedHandler(func(ctx context.Context, in struct {
 		TenantID int64

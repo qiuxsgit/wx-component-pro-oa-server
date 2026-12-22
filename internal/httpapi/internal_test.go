@@ -25,7 +25,7 @@ func TestInternalReplySignatureAndReplay(t *testing.T) {
 		return officialreply.Config{Enabled: true, Rules: []officialreply.Rule{{Enabled: true, Trigger: "exact", Keywords: []string{"hello"}, Reply: officialreply.Reply{Type: "text", Content: "reply"}}}}, nil
 	}}
 	r := New(func(context.Context) error { return nil })
-	RegisterInternal(r, key, secret, cache.NewLocal(), nil, handler, officialcontent.ImageJobs{})
+	RegisterInternal(r, key, secret, cache.NewLocal(), nil, handler, officialcontent.ImageJobs{}, nil)
 	req := httptest.NewRequest(http.MethodPost, "/internal/oa/reply", nil)
 	check := func(h http.Header, b string, want int) {
 		t.Helper()

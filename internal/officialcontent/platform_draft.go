@@ -225,7 +225,7 @@ func (s *Service) UpdatePlatformDraft(ctx context.Context, scope Scope, id int64
 	if err != nil {
 		return before, err
 	}
-	if before.Locked || platformPublishing(before.WechatState) {
+	if before.Locked {
 		return before, ErrDraftBusy
 	}
 	if before.Revision != version {
@@ -243,7 +243,7 @@ func (s *Service) UpdatePlatformDraft(ctx context.Context, scope Scope, id int64
 		return before, err
 	}
 	result, err := s.Jobs.db.ExecContext(ctx, `UPDATE official_platform_draft SET articles=?, version=version+1, updated_at=CURRENT_TIMESTAMP(3)
-		WHERE tenant_id=? AND appid=? AND id=? AND version=? AND locked=0 AND wechat_state NOT IN ('publishing','publish_unknown')`,
+		WHERE tenant_id=? AND appid=? AND id=? AND version=? AND locked=0`,
 		raw, scope.TenantID, scope.AppID, id, before.version)
 	if err != nil {
 		return before, err

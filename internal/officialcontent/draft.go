@@ -16,12 +16,15 @@ import (
 )
 
 type Draft struct {
-	CardWarning     string                   `json:"card_warning,omitempty"`
-	MediaID         string                   `json:"media_id"`
-	Revision        string                   `json:"revision,omitempty"`
-	Articles        []wxopen.OfficialArticle `json:"articles"`
-	PlatformDraftID int64                    `json:"platform_draft_id,string,omitempty"`
-	PlatformCurrent bool                     `json:"platform_current,omitempty"`
+	PlatformRevision string                   `json:"platform_revision,omitempty"`
+	PlatformChanged  bool                     `json:"platform_changed,omitempty"`
+	ActiveJobID      int64                    `json:"active_job_id,string,omitempty"`
+	CardWarning      string                   `json:"card_warning,omitempty"`
+	MediaID          string                   `json:"media_id"`
+	Revision         string                   `json:"revision,omitempty"`
+	Articles         []wxopen.OfficialArticle `json:"articles"`
+	PlatformDraftID  int64                    `json:"platform_draft_id,string,omitempty"`
+	PlatformCurrent  bool                     `json:"platform_current,omitempty"`
 }
 
 type DraftInput struct {

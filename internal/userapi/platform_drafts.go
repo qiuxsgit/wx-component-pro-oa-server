@@ -96,19 +96,6 @@ func (a *API) registerPlatformDrafts(register contentRegister) {
 		}
 		return service.ResolvePlatformPush(c.Request.Context(), scope, id, body.MediaID)
 	})
-	register("POST", root+"/:id/publish", permPublish, "oa.platform_draft.publish", func(c *gin.Context, scope oa.Scope) (any, error) {
-		id, ok := positiveID(c.Param("id"))
-		if !ok {
-			return nil, oa.ErrNotFound
-		}
-		var body struct {
-			Revision string `json:"revision"`
-		}
-		if err := bindContent(c, &body); err != nil {
-			return nil, err
-		}
-		return service.SubmitPlatformPublish(c.Request.Context(), scope, id, body.Revision)
-	})
 	write("POST", "/draft-assets", "oa.draft_asset.upload", func(c *gin.Context, scope oa.Scope) (any, error) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, oa.MaxDraftAssetBytes+(1<<20))
 		if err := c.Request.ParseMultipartForm(1 << 20); err != nil {

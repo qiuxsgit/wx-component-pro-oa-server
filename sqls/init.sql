@@ -261,3 +261,79 @@ CREATE TABLE IF NOT EXISTS official_reply (
     ownership_binding VARBINARY(32) DEFAULT NULL,
     UNIQUE KEY uk_official_reply_binding (authorizer_appid, ownership_binding)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 仅保留当前关注关系，取关事件单独匿名统计。
+CREATE TABLE IF NOT EXISTS official_fan (
+    id BIGINT NOT NULL PRIMARY KEY,
+    tenant_id BIGINT NOT NULL,
+    appid VARBINARY(32) NOT NULL,
+    ownership_binding VARBINARY(64) NOT NULL,
+    openid VARBINARY(128) NOT NULL,
+    unionid VARBINARY(128) NOT NULL,
+    remark VARCHAR(128) NOT NULL,
+    wx_remark VARCHAR(128) NOT NULL,
+    scene VARCHAR(64) NOT NULL,
+    followed BIGINT NOT NULL,
+    UNIQUE KEY uk_fan_scope (tenant_id,appid,ownership_binding,openid)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS official_fan_tag (
+    id BIGINT NOT NULL PRIMARY KEY,
+    tenant_id BIGINT NOT NULL,
+    appid VARBINARY(32) NOT NULL,
+    ownership_binding VARBINARY(64) NOT NULL,
+    wx_id VARBINARY(32) NULL,
+    payload JSON NOT NULL,
+    UNIQUE KEY uk_fan_wx (tenant_id,appid,ownership_binding,wx_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS official_fan_log (
+    id BIGINT NOT NULL PRIMARY KEY,
+    tenant_id BIGINT NOT NULL,
+    appid VARBINARY(32) NOT NULL,
+    ownership_binding VARBINARY(64) NOT NULL,
+    kind VARCHAR(16) NOT NULL,
+    happened BIGINT NOT NULL,
+    detail VARCHAR(200) NOT NULL,
+    KEY ix_fan_log (tenant_id,appid,ownership_binding,kind,happened)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- 现有 official_publish_job.payload 兼容无调度字段的历史快照。
+CREATE TABLE IF NOT EXISTS official_mass_settings (
+ id BIGINT NOT NULL PRIMARY KEY,
+ tenant_id BIGINT NOT NULL,
+ appid VARBINARY(32) NOT NULL,
+ ownership_binding VARBINARY(64) NOT NULL,
+ allow_reprint BOOLEAN NOT NULL DEFAULT FALSE,
+ contacts JSON NOT NULL,
+ contacts_version INT UNSIGNED NOT NULL DEFAULT 0,
+ synced_fans DATE NULL,
+ synced_stats DATE NULL,
+ UNIQUE KEY uk_oa_settings(tenant_id,appid,ownership_binding)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS official_mass_batch (
+ id BIGINT NOT NULL PRIMARY KEY,
+ appid VARBINARY(32) NOT NULL,
+ msg_id VARBINARY(128) NOT NULL,
+ job_id BIGINT NULL,
+ batch_index INT NULL,
+ receipt JSON NULL,
+ created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+ UNIQUE KEY uk_mass_msg(appid,msg_id),
+ UNIQUE KEY uk_mass_batch(job_id,batch_index)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- 按北京时间缓存微信每日汇总、发表日累计快照和每日阅读/分享人数。
+CREATE TABLE IF NOT EXISTS official_analytics_day (
+    id BIGINT NOT NULL PRIMARY KEY,
+    tenant_id BIGINT NOT NULL,
+    appid VARBINARY(32) NOT NULL,
+    ownership_binding VARBINARY(64) NOT NULL,
+    ref_date DATE NOT NULL,
+    payload JSON NOT NULL,
+    running_until DATETIME NULL,
+    last_error VARCHAR(255) NOT NULL DEFAULT '',
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uk_analytics_day (tenant_id,appid,ownership_binding,ref_date)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

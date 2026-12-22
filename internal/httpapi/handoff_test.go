@@ -184,7 +184,7 @@ func TestConsoleChangesWithoutRestart(t *testing.T) {
 }
 
 func TestOperationTargets(t *testing.T) {
-	for _, page := range []string{"content", "editor", "menu", "auto-reply"} {
+	for _, page := range []string{"content", "editor", "menu", "auto-reply", "fans", "analytics"} {
 		if !validTarget("42", "wx_a", page) {
 			t.Errorf("missing %s", page)
 		}
@@ -195,6 +195,7 @@ func TestOperationTargets(t *testing.T) {
 	}{
 		{"content", "?view=records&job=123", true},
 		{"content", "?view=materials", true},
+		{"content", "?view=settings", true},
 		{"content", "?job=55", false},
 		{"content", "?view=materials&view=records", false},
 		{"editor", "?draft_id=9223372036854775807", true},

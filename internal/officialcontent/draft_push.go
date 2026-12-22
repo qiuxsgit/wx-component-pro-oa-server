@@ -197,6 +197,9 @@ func (s *Service) PushPlatformDraft(ctx context.Context, scope Scope, id int64, 
 	}
 
 	mediaID := draft.WechatMediaID
+	if draft.WechatState == "published" && draft.Revision != draft.PushedRevision {
+		mediaID = ""
+	}
 	var current []string
 	var previous pushAttempt
 	if mediaID != "" {

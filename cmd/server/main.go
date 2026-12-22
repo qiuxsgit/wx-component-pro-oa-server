@@ -95,7 +95,8 @@ func run(ctx context.Context) error {
 		replies := officialreply.NewRepository(db, ids)
 		business := userapi.New(userapi.Deps{OfficialContent: content, OfficialMenu: officialmenu.New(db, ids, content), OfficialReply: replies, OfficialImages: &images, Audit: httpapi.AuditOperation})
 		httpapi.RegisterOperations(operators, client, business)
-		httpapi.RegisterInternal(handler, key, secret, locks, content, officialreply.Handler{Load: replies.Live}, images)
+		httpapi.RegisterInternal(handler, key, secret, locks, content, officialreply.Handler{Load: replies.Live}, images, client)
+		go content.RunPublishing(ctx, client)
 		if master != "" {
 			box, err := secretbox.New(master)
 			if err != nil {

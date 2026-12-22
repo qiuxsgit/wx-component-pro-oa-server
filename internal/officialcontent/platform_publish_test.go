@@ -11,6 +11,7 @@ import (
 
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/callback"
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/provider"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/pkg/wxopen"
 )
 
@@ -50,30 +51,32 @@ func platformPublishFixture(t *testing.T, outcome string) (*Service, Scope, Plat
 	return s, scope, draft
 }
 
-func TestStalePushedVersionCannotPublishFromEitherRoute(t *testing.T) {
+func publishContext(ctx context.Context) context.Context {
+	return provider.WithAccess(ctx, provider.Access{UserID: 2, Permissions: []string{"oa.publish"}, Verified: true, FuncIDs: []int{7, 11}})
+}
+func submitWechatFixture(t *testing.T, s *Service, scope Scope, draft PlatformDraft) (PublishJob, error) {
+	t.Helper()
+	remote, err := s.GetDraft(t.Context(), scope.AppID, draft.WechatMediaID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s.StartPublication(publishContext(t.Context()), scope, PublishInput{Mode: "publish", MediaID: remote.MediaID, Revision: remote.Revision})
+}
+func TestStalePushedVersionNeedsConfirmation(t *testing.T) {
 	s, scope, draft := platformPublishFixture(t, `{"publish_status":0}`)
-	ctx := t.Context()
 	draft.Articles[0].Title = "尚未推送"
-	changed, err := s.UpdatePlatformDraft(ctx, scope, draft.ID, draft.Revision, draft.Articles)
-	if err != nil {
+	if _, err := s.UpdatePlatformDraft(t.Context(), scope, draft.ID, draft.Revision, draft.Articles); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.SubmitPlatformPublish(ctx, scope, draft.ID, changed.Revision); !errors.Is(err, ErrRevision) {
-		t.Fatalf("platform submitted stale content: %v", err)
-	}
-	wechat, err := s.GetDraft(ctx, scope.AppID, draft.WechatMediaID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.SubmitPublish(ctx, scope, draft.WechatMediaID, wechat.Revision); !errors.Is(err, ErrManagedDraft) {
-		t.Fatalf("legacy submitted managed content: %v", err)
+	if _, err := submitWechatFixture(t, s, scope, draft); err == nil {
+		t.Fatal("submitted without version confirmation")
 	}
 }
 
 func TestPlatformDraftPublicationLocksOnVerifiedResult(t *testing.T) {
 	s, scope, draft := platformPublishFixture(t, `{"publish_status":0,"article_id":"article-1","article_detail":{"item":[{"idx":1,"article_url":"https://mp.weixin.qq.com/s/example"}]}}`)
 	ctx := t.Context()
-	job, err := s.SubmitPlatformPublish(ctx, scope, draft.ID, draft.Revision)
+	job, err := submitWechatFixture(t, s, scope, draft)
 	if err != nil || job.Status != "succeeded" || job.PlatformDraftID != draft.ID {
 		t.Fatalf("publish: %+v, %v", job, err)
 	}
@@ -87,7 +90,7 @@ func TestPlatformDraftPublicationLocksOnVerifiedResult(t *testing.T) {
 	if _, err := s.UpdatePlatformDraft(ctx, scope, draft.ID, draft.Revision, draft.Articles); !errors.Is(err, ErrDraftBusy) {
 		t.Fatalf("published draft written: %v", err)
 	}
-	repeat, err := s.SubmitPlatformPublish(ctx, scope, draft.ID, draft.Revision)
+	repeat, err := submitWechatFixture(t, s, scope, draft)
 	if err != nil || repeat.ID != job.ID {
 		t.Fatalf("repeat did not return the original job: %+v, %v", repeat, err)
 	}
@@ -95,6 +98,10 @@ func TestPlatformDraftPublicationLocksOnVerifiedResult(t *testing.T) {
 
 func TestMissingWechatDraftRequiresPublicationReview(t *testing.T) {
 	s, scope, draft := platformPublishFixture(t, "")
+	remote, err := s.GetDraft(t.Context(), scope.AppID, draft.WechatMediaID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	publishedAt := draft.LastPushedAt - 3600
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -119,7 +126,7 @@ func TestMissingWechatDraftRequiresPublicationReview(t *testing.T) {
 	defer server.Close()
 	s.Wx = wxopen.NewClient(wxopen.WithBaseURL(server.URL))
 	ctx := t.Context()
-	job, err := s.SubmitPlatformPublish(ctx, scope, draft.ID, draft.Revision)
+	job, err := s.StartPublication(publishContext(ctx), scope, PublishInput{MediaID: remote.MediaID, Revision: remote.Revision})
 	if err != nil || job.Status != "unknown" || job.PublishID != "" {
 		t.Fatalf("missing upstream draft: %+v, %v", job, err)
 	}
@@ -169,7 +176,7 @@ func TestPublishEarlyCallbackAndPartialPublication(t *testing.T) {
 	}))
 	defer server.Close()
 	s.Wx = wxopen.NewClient(wxopen.WithBaseURL(server.URL))
-	job, err := s.SubmitPlatformPublish(t.Context(), scope, draft.ID, draft.Revision)
+	job, err := submitWechatFixture(t, s, scope, draft)
 	if err != nil || job.Status != "failed" || len(job.Failed) != 1 || job.Failed[0] != 2 {
 		t.Fatalf("partial result: %+v, %v", job, err)
 	}

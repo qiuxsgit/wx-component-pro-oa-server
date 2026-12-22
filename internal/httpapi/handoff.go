@@ -115,7 +115,7 @@ func randomHex() string { var buf [32]byte; rand.Read(buf[:]); return hex.Encode
 
 func validTarget(tid, app, page string) bool {
 	switch page {
-	case "overview", "docs", "access-keys", "content", "menu", "auto-reply", "editor":
+	case "overview", "docs", "access-keys", "content", "menu", "auto-reply", "editor", "fans", "analytics":
 		return positiveID(tid) && appIDPattern.MatchString(app)
 	}
 	return false
@@ -145,7 +145,7 @@ func operationQuery(page, raw string) (string, bool) {
 	switch page {
 	case "content":
 		switch q.Get("view") {
-		case "drafts", "wechat-drafts", "materials", "records":
+		case "drafts", "wechat-drafts", "materials", "records", "settings":
 			if len(q) == 1 || len(q) == 2 && q.Get("view") == "records" && positiveID(q.Get("job")) {
 				return "&" + q.Encode(), true
 			}

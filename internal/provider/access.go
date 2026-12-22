@@ -9,13 +9,15 @@ import (
 )
 
 type Access struct {
-	TenantID, UserID      int64
-	AppID, Actor, Binding string
-	Permissions           []string
-	AIAvailable           bool
-	FuncIDs               []int
-	Session               string
-	Client                *Client
+	TenantID, UserID         int64
+	AppID, Actor, Binding    string
+	Permissions              []string
+	AIAvailable              bool
+	ServiceAccount, Verified bool
+	task                     bool
+	FuncIDs                  []int
+	Session                  string
+	Client                   *Client
 }
 
 type accessKey struct{}
@@ -25,12 +27,64 @@ func WithAccess(ctx context.Context, a Access) context.Context {
 }
 
 func Current(ctx context.Context) Access { a, _ := ctx.Value(accessKey{}).(Access); return a }
-func (a Access) Check(ctx context.Context, permission string) error {
-	op, err := a.Client.Session(ctx, strconv.FormatInt(a.TenantID, 10), a.AppID, a.Session)
-	if err != nil {
-		return err
+
+// AccountAccess is for background synchronization only. It confers no user rights.
+func (c *Client) AccountAccess(ctx context.Context, tenantID int64, appID, binding string) (Access, error) {
+	if binding == "" {
+		return Access{}, ErrForbidden
 	}
-	if op.Binding != a.Binding || op.OperatorID != strconv.FormatInt(a.UserID, 10) || permission != "" && !slices.Contains(op.Permissions, permission) {
+	info, err := c.Account(ctx, strconv.FormatInt(tenantID, 10), appID, "operations", binding)
+	if err != nil {
+		return Access{}, err
+	}
+	return Access{Client: c, TenantID: tenantID, AppID: appID, Binding: binding, FuncIDs: info.FuncIDs, ServiceAccount: info.ServiceAccount, Verified: info.Verified}, nil
+}
+
+// TaskAccess retrieves the creator's current rights without storing or renewing a session.
+func (c *Client) TaskAccess(ctx context.Context, tenantID, userID int64, appID, binding string) (Access, error) {
+	if userID <= 0 || binding == "" {
+		return Access{}, ErrForbidden
+	}
+	uid := strconv.FormatInt(userID, 10)
+	var op Operator
+	err := c.call(ctx, "task-access", struct {
+		scope
+		UserID string `json:"user_id"`
+	}{scope{TenantID: strconv.FormatInt(tenantID, 10), AppID: appID, Binding: binding}, uid}, &op)
+	if err != nil {
+		return Access{}, err
+	}
+	if op.OperatorID != uid || op.Binding != binding {
+		return Access{}, ErrForbidden
+	}
+	return Access{
+		Client: c, TenantID: tenantID, UserID: userID, AppID: appID, Binding: binding, Actor: op.Actor, task: true,
+		Permissions: op.Permissions, FuncIDs: op.FuncIDs, ServiceAccount: op.ServiceAccount, Verified: op.Verified,
+	}, nil
+}
+
+func (a Access) Check(ctx context.Context, permission string) error {
+	var permissions []string
+	if a.task {
+		current, err := a.Client.TaskAccess(ctx, a.TenantID, a.UserID, a.AppID, a.Binding)
+		if err != nil {
+			return err
+		}
+		permissions = current.Permissions
+	} else {
+		if a.UserID == 0 {
+			return ErrForbidden
+		}
+		op, err := a.Client.Session(ctx, strconv.FormatInt(a.TenantID, 10), a.AppID, a.Session)
+		if err != nil {
+			return err
+		}
+		if op.Binding != a.Binding || op.OperatorID != strconv.FormatInt(a.UserID, 10) {
+			return ErrForbidden
+		}
+		permissions = op.Permissions
+	}
+	if permission != "" && !slices.Contains(permissions, permission) {
 		return ErrForbidden
 	}
 	return nil
@@ -74,4 +128,16 @@ func (t Tokens) Token(ctx context.Context, app string) (string, error) {
 func (t Tokens) Invalidate(ctx context.Context, app string) error {
 	_, err := t.Client.authorizerToken(ctx, app, true)
 	return err
+}
+
+type SyncAccount struct {
+	TenantID int64  `json:"tenant_id,string"`
+	AppID    string `json:"appid"`
+	Binding  string `json:"binding"`
+}
+
+func (c *Client) SyncAccounts(ctx context.Context, after string) ([]SyncAccount, error) {
+	var accounts []SyncAccount
+	err := c.call(ctx, "sync-accounts", map[string]string{"after": after}, &accounts)
+	return accounts, err
 }
