@@ -2,6 +2,9 @@ package cache
 
 import (
 	"context"
+	"errors"
+	"os"
+	"strconv"
 	"sync"
 	"time"
 
@@ -14,6 +17,18 @@ type Cache interface {
 }
 
 type Redis struct{ Client *redis.Client }
+
+func NewRedisClient(addr string) (*redis.Client, error) {
+	var db int
+	if value := os.Getenv("REDIS_DB"); value != "" {
+		n, err := strconv.Atoi(value)
+		if err != nil || n < 0 {
+			return nil, errors.New("REDIS_DB 必须是非负整数")
+		}
+		db = n
+	}
+	return redis.NewClient(&redis.Options{Addr: addr, Password: os.Getenv("REDIS_PASSWORD"), DB: db}), nil
+}
 
 func (r Redis) SetNX(ctx context.Context, key, token string, ttl time.Duration) (bool, error) {
 	return r.Client.SetNX(ctx, key, token, ttl).Result()

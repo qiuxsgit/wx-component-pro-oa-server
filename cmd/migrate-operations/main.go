@@ -13,6 +13,7 @@ import (
 	"time"
 	_ "time/tzdata"
 
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/migration"
 	"github.com/go-sql-driver/mysql"
 	"github.com/redis/go-redis/v9"
@@ -55,7 +56,10 @@ func run(ctx context.Context) error {
 		if os.Getenv("REDIS_ADDR") == "" {
 			return errors.New("请配置 OA REDIS_ADDR 或指定 -data-only")
 		}
-		rdb = redis.NewClient(&redis.Options{Addr: os.Getenv("REDIS_ADDR"), Password: os.Getenv("REDIS_PASSWORD")})
+		rdb, err = cache.NewRedisClient(os.Getenv("REDIS_ADDR"))
+		if err != nil {
+			return err
+		}
 		defer rdb.Close() //nolint:errcheck // process exit
 		if addr := os.Getenv("SOURCE_REDIS_ADDR"); addr != "" {
 			var db int

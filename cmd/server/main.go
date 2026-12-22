@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/go-sql-driver/mysql"
-	"github.com/redis/go-redis/v9"
 
 	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
 	"gitee.com/qiuxsgit/wx-component-pro-common/secretbox"
@@ -58,7 +57,10 @@ func run(ctx context.Context) error {
 	defer db.Close() //nolint:errcheck // 退出时关闭连接池
 	db.SetMaxOpenConns(20)
 	db.SetConnMaxLifetime(5 * time.Minute)
-	rdb := redis.NewClient(&redis.Options{Addr: env("REDIS_ADDR", "127.0.0.1:6379"), Password: os.Getenv("REDIS_PASSWORD")})
+	rdb, err := cache.NewRedisClient(env("REDIS_ADDR", "127.0.0.1:6379"))
+	if err != nil {
+		return err
+	}
 	defer rdb.Close() //nolint:errcheck // 退出时关闭连接池
 
 	handler := httpapi.New(func(ctx context.Context) error {

@@ -10,7 +10,7 @@
 | --- | --- |
 | `SOURCE_MYSQL_DSN` | 服务商 MySQL 驱动 DSN，库通常为 `wxcp`。仅需读取运营表、`authorizer`、`tenant` 和 `oa_credit_entry`。务必按**服务商进程本地时区**设置 `loc`，默认 UTC，上海用 `loc=Asia%2FShanghai`。这决定自动回复归属版本。 |
 | `OA_MYSQL_DSN` | OA MySQL 驱动 DSN，库通常为 `wxcp_oa`。需要读取和插入权限。 |
-| `REDIS_ADDR`、`REDIS_PASSWORD` | OA Redis，与 OA 服务一致。 |
+| `REDIS_ADDR`、`REDIS_PASSWORD`、`REDIS_DB` | OA Redis，与 OA 服务一致。库号默认 0。 |
 | `SOURCE_REDIS_ADDR`、`SOURCE_REDIS_PASSWORD`、`SOURCE_REDIS_DB` | 可选，源 Redis，库默认 0。在原服务商使用默认 1/1 取号时，建议配置以纳入已删除记录的历史号段。 |
 
 从 OA 服务仓库根目录执行。
