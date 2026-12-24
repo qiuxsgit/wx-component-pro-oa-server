@@ -7,18 +7,28 @@ import (
 	"errors"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"time"
+
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/provider"
 )
 
 var ErrObjectUnavailable = errors.New("文件服务暂时无法上传或读取图片，请稍后重试")
 
+func (c *Client) draftRequest(ctx context.Context) map[string]string {
+	a := provider.Current(ctx)
+	return map[string]string{"tenant_id": strconv.FormatInt(a.TenantID, 10), "appid": a.AppID, "binding": a.Binding, "Origin": c.origin}
+}
+
 // UploadObject saves bytes using the same signed multipart protocol as a browser upload.
 func (c *Client) UploadObject(ctx context.Context, savePath, name string, data []byte) (int64, error) {
+	in := c.draftRequest(ctx)
+	in["Path"] = savePath
 	var policy UploadResponse
-	if err := c.remote.Call(ctx, "storage", map[string]string{"Origin": c.origin, "Path": savePath}, &policy); err != nil {
+	if err := c.remote.Call(ctx, "storage", in, &policy); err != nil {
 		return 0, ErrObjectUnavailable
 	}
 	p := policy.PolicyData
@@ -72,32 +82,36 @@ func (c *Client) UploadObject(ctx context.Context, savePath, name string, data [
 	return id, nil
 }
 
-// ReadObject resolves and reads the signed object address on the server side.
-func (c *Client) ReadObject(ctx context.Context, fileID, maxBytes int64) ([]byte, error) {
-	var address struct {
-		Value string `json:"val"`
-	}
+func (c *Client) readURL(ctx context.Context, fileID int64, use string) (string, error) {
+	in := c.draftRequest(ctx)
+	in["FileID"], in["Use"] = strconv.FormatInt(fileID, 10), use
 	var signed struct{ URL string }
-	if err := c.remote.Call(ctx, "storage", struct {
-		Origin string
-		FileID int64
-	}{c.origin, fileID}, &signed); err != nil {
-		return nil, ErrObjectUnavailable
+	err := c.remote.Call(ctx, "storage", in, &signed)
+	if err != nil {
+		return "", ErrObjectUnavailable
 	}
-	if err := c.get(ctx, signed.URL, &address); err != nil {
-		return nil, ErrObjectUnavailable
-	}
-	object, err := url.Parse(address.Value)
+	object, err := url.Parse(signed.URL)
 	if err != nil || object.Host == "" || object.User != nil {
-		return nil, ErrObjectUnavailable
+		return "", ErrObjectUnavailable
 	}
-	if object.Scheme != "https" {
-		origin, err := url.Parse(signed.URL)
-		if err != nil || object.Scheme != "http" || origin.Scheme != "http" || object.Host != origin.Host {
-			return nil, ErrObjectUnavailable
-		}
+	local := object.Scheme == "http" && net.ParseIP(object.Hostname()).IsLoopback()
+	if object.Scheme != "https" && !local {
+		return "", ErrObjectUnavailable
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, object.String(), nil)
+	return signed.URL, nil
+}
+
+func (c *Client) PreviewURL(ctx context.Context, fileID int64) (string, error) {
+	return c.readURL(ctx, fileID, "preview")
+}
+
+// ReadObject is only used when uploading an unmapped asset to WeChat.
+func (c *Client) ReadObject(ctx context.Context, fileID, maxBytes int64) ([]byte, error) {
+	address, err := c.readURL(ctx, fileID, "wechat")
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
 		return nil, ErrObjectUnavailable
 	}

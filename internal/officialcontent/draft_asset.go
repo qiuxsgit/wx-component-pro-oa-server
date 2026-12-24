@@ -11,6 +11,7 @@ import (
 	_ "image/png"  // Register PNG decoding for uploaded draft images.
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -77,17 +78,33 @@ func (s *Service) uploadDraftObject(ctx context.Context, scope Scope, name strin
 	return DraftAsset{GFSFileID: fileID, GFSOrigin: client.Origin(), ContentType: contentType, Size: int64(len(data))}, nil
 }
 
-func (s *Service) ReadDraftAsset(ctx context.Context, scope Scope, id int64) ([]byte, string, error) {
+func (s *Service) assetSource(ctx context.Context, scope Scope, id int64) (DraftAsset, *gfs.Client, error) {
 	asset, err := s.DraftAsset(ctx, scope, id)
 	if err != nil {
-		return nil, "", err
+		return asset, nil, err
 	}
 	client, err := s.draftAssetStore(ctx)
 	if err != nil {
-		return nil, "", err
+		return asset, nil, err
 	}
 	if client.Origin() != asset.GFSOrigin {
-		return nil, "", ErrNotFound
+		return asset, nil, ErrNotFound
+	}
+	return asset, client, nil
+}
+
+func (s *Service) DraftAssetPreview(ctx context.Context, scope Scope, id int64) (string, error) {
+	asset, client, err := s.assetSource(ctx, scope, id)
+	if err != nil {
+		return "", err
+	}
+	return client.PreviewURL(ctx, asset.GFSFileID)
+}
+
+func (s *Service) ReadDraftAsset(ctx context.Context, scope Scope, id int64) ([]byte, string, error) {
+	asset, client, err := s.assetSource(ctx, scope, id)
+	if err != nil {
+		return nil, "", err
 	}
 	data, err := client.ReadObject(ctx, asset.GFSFileID, asset.Size)
 	if err != nil {
@@ -150,4 +167,13 @@ func (r *Repository) insertDraftAssetWith(ctx context.Context, writer draftAsset
 			id, scope.TenantID, scope.AppID, asset.GFSFileID, asset.GFSOrigin, asset.ContentType, asset.Size)
 		return err
 	})
+}
+
+// Only the existing draft asset table requires a numeric GFS file identifier.
+func (file imageFile) draftAsset(origin string) (DraftAsset, error) {
+	id, err := strconv.ParseInt(file.ID, 10, 64)
+	if err != nil || id <= 0 || file.Origin != origin || file.Size <= 0 || file.Size > MaxDraftAssetBytes || file.ContentType != "image/png" && file.ContentType != "image/jpeg" {
+		return DraftAsset{}, gfs.ErrObjectUnavailable
+	}
+	return DraftAsset{GFSOrigin: origin, GFSFileID: id, ContentType: file.ContentType, Size: file.Size}, nil
 }

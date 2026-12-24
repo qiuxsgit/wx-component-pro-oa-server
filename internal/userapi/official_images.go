@@ -24,7 +24,7 @@ func (a *API) registerOfficialImages(register contentRegister) {
 		if err := bindContent(c, &input); err != nil {
 			return nil, err
 		}
-		quote, err := jobs.Quote(c.Request.Context(), scope, input)
+		quote, err := jobs.Quote(c.Request.Context(), scope, provider.Current(c.Request.Context()).UserID, input)
 		return imageJobResponse(c, quote, err)
 	})
 	register("POST", "/image-jobs", permContentManage, "oa.ai.image", func(c *gin.Context, scope oa.Scope) (any, error) {
@@ -58,31 +58,16 @@ func (a *API) registerOfficialImages(register contentRegister) {
 
 func imageJobResponse(c *gin.Context, data any, err error) (any, error) {
 	switch {
-	case errors.Is(err, aicredit.ErrQuoteChanged):
+	case errors.Is(err, aicredit.ErrQuoteChanged), errors.Is(err, aicredit.ErrDuplicate):
 		httpx.ErrorL(c, http.StatusConflict, err.Error())
-	case errors.Is(err, oaedit.ErrModelNotFound):
-		httpx.ErrorL(c, http.StatusServiceUnavailable, "暂未配置可用的图片生成模型")
-	case errors.Is(err, aicredit.ErrInput), errors.Is(err, aicredit.ErrInsufficient),
-		errors.Is(err, aicredit.ErrDuplicate), errors.Is(err, aicredit.ErrAlreadyStarted),
-		errors.Is(err, aicredit.ErrUnavailable), errors.Is(err, oaedit.ErrPriceUnavailable):
-		officialAIChargeError(c, err)
+	case errors.Is(err, oaedit.ErrModelNotFound), errors.Is(err, oaedit.ErrPromptMissing), errors.Is(err, oaedit.ErrPriceUnavailable), errors.Is(err, aicredit.ErrUnavailable):
+		httpx.ErrorL(c, http.StatusServiceUnavailable, err.Error())
+	case errors.Is(err, aicredit.ErrInsufficient):
+		httpx.ErrorL(c, http.StatusPaymentRequired, err.Error())
+	case errors.Is(err, aicredit.ErrInput):
+		httpx.ErrorL(c, http.StatusBadRequest, "请核对图片描述和报价后重试")
 	default:
 		return data, err
 	}
 	return nil, nil
-}
-
-func officialAIChargeError(c *gin.Context, err error) {
-	switch {
-	case errors.Is(err, aicredit.ErrInsufficient):
-		httpx.ErrorL(c, http.StatusPaymentRequired, err.Error())
-	case errors.Is(err, aicredit.ErrAlreadyStarted), errors.Is(err, aicredit.ErrDuplicate):
-		httpx.ErrorL(c, http.StatusConflict, err.Error())
-	case errors.Is(err, aicredit.ErrInput):
-		httpx.ErrorL(c, http.StatusBadRequest, "请刷新编辑器后重新发起 AI 操作")
-	case errors.Is(err, aicredit.ErrUnavailable), errors.Is(err, oaedit.ErrPriceUnavailable):
-		httpx.ErrorL(c, http.StatusServiceUnavailable, "公众号 AI 计费配置暂不可用")
-	default:
-		httpx.Fail(c, http.StatusServiceUnavailable, "公众号 AI 额度暂不可用", err)
-	}
 }

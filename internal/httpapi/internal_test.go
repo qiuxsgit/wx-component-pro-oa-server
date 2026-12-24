@@ -9,7 +9,6 @@ import (
 
 	"gitee.com/qiuxsgit/wx-component-pro-common/accesskey"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/cache"
-	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/officialcontent"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/officialreply"
 )
 
@@ -25,7 +24,7 @@ func TestInternalReplySignatureAndReplay(t *testing.T) {
 		return officialreply.Config{Enabled: true, Rules: []officialreply.Rule{{Enabled: true, Trigger: "exact", Keywords: []string{"hello"}, Reply: officialreply.Reply{Type: "text", Content: "reply"}}}}, nil
 	}}
 	r := New(func(context.Context) error { return nil })
-	RegisterInternal(r, key, secret, cache.NewLocal(), nil, handler, officialcontent.ImageJobs{}, nil)
+	RegisterInternal(r, key, secret, cache.NewLocal(), nil, handler, nil)
 	req := httptest.NewRequest(http.MethodPost, "/internal/oa/reply", nil)
 	check := func(h http.Header, b string, want int) {
 		t.Helper()
@@ -46,5 +45,17 @@ func TestInternalReplySignatureAndReplay(t *testing.T) {
 	check(req.Header, body, 401)
 	if calls != 1 {
 		t.Fatal(calls)
+	}
+}
+
+func TestImageCallbacksRemoved(t *testing.T) {
+	r := New(func(context.Context) error { return nil })
+	RegisterInternal(r, "ak_test", "test-only", cache.NewLocal(), nil, officialreply.Handler{}, nil)
+	for _, path := range []string{"image-provider", "image-receipt", "reconcile"} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/internal/oa/"+path, nil))
+		if w.Code != http.StatusNotFound {
+			t.Errorf("%s still routed: %d", path, w.Code)
+		}
 	}
 }

@@ -1,46 +1,60 @@
 package officialcontent
 
 import (
-	"encoding/json"
+	"context"
 	"testing"
 
-	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/oaedit"
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/provider"
 )
 
-func TestToAPIsResultRejectsUnboundTask(t *testing.T) {
-	jobs := ImageJobs{}
-	for _, task := range []oaedit.ToAPIsImageTask{
-		{ID: "", State: "completed"},
-		{ID: " ", State: "completed"},
-	} {
-		if err := jobs.ApplyToAPIsResult(t.Context(), 17, task); err != ErrNotFound {
-			t.Fatalf("missing task ID must be rejected before storage access: %v", err)
-		}
+func TestImageFileToDraftAsset(t *testing.T) {
+	file := imageFile{Origin: "source", ID: "9007199254740993", ContentType: "image/png", Size: 42}
+	if _, err := file.draftAsset("other"); err == nil {
+		t.Error("accepted mismatched source")
+	}
+	asset, err := file.draftAsset("source")
+	if err != nil || asset.GFSFileID != 9007199254740993 || asset.Size != 42 || asset.ContentType != "image/png" {
+		t.Fatalf("asset %+v, %v", asset, err)
+	}
+	file.ID = "https://bucket/object"
+	if _, err := file.draftAsset("source"); err == nil {
+		t.Error("accepted URL as GFS identifier")
 	}
 }
 
-func TestToAPIsSettlementDistinguishesUsageFromRefund(t *testing.T) {
-	for _, tc := range []struct {
-		name, state, billing, usage, want string
-		delivered                         bool
-	}{
-		{"confirmed request", "completed", "settled", `{"charge_type":"per_request","requests":1}`, "charge", true},
-		{"confirmed image", "completed", "settled", `{"charge_type":"per_image","results":1}`, "charge", true},
-		{"missing billing", "completed", "", `{"charge_type":"per_request","requests":1}`, "review", true},
-		{"missing usage", "completed", "settled", `null`, "review", true},
-		{"multiple images", "completed", "settled", `{"charge_type":"per_image","results":2}`, "review", true},
-		{"not delivered", "completed", "settled", `{"charge_type":"per_request","requests":1}`, "review", false},
-		{"confirmed refund", "failed", "refunded", `null`, "release", false},
-		{"unconfirmed failure", "failed", "", `null`, "review", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			settlement := toAPIsSettlement(oaedit.ToAPIsImageTask{State: tc.state, BillingStatus: tc.billing, Usage: json.RawMessage(tc.usage)}, tc.delivered)
-			if string(settlement.Disposition) != tc.want {
-				t.Fatalf("disposition = %q, want %q", settlement.Disposition, tc.want)
-			}
-			if tc.want == "charge" && (settlement.Usage == nil || settlement.Usage.OutputImages != 1) {
-				t.Fatalf("expected one delivered image, got %+v", settlement.Usage)
-			}
-		})
+func TestImageHistoryUsesSavedAsset(t *testing.T) {
+	job := ImageJob{ID: 19, remoteID: 98, AssetID: 71, State: "succeeded", ChargedPoints: 25}
+	got, err := (ImageJobs{}).refresh(t.Context(), Scope{TenantID: 42, AppID: "wx_a"}, job)
+	if err != nil || got != job {
+		t.Fatalf("history %+v %v", got, err)
+	}
+}
+
+func TestImageJobRejectsDifferentRemoteID(t *testing.T) {
+	_, err := (ImageJobs{}).apply(t.Context(), Scope{}, ImageJob{remoteID: 18}, imageResult{ID: 19, State: "succeeded"})
+	if err != ErrNotFound {
+		t.Fatalf("different remote id accepted: %v", err)
+	}
+}
+
+func TestImagePendingBillingRechecksWithoutHidingDeliveredAsset(t *testing.T) {
+	job := ImageJob{ID: 19, remoteID: 98, AssetID: 71, State: "succeeded", BillingPending: true}
+	calls := 0
+	jobs := ImageJobs{provider: imageProvider{call: func(_ context.Context, path string, _, _ any) error {
+		if path != "images/jobs/query" {
+			t.Fatalf("unexpected action %s", path)
+		}
+		calls++
+		if calls == 1 {
+			return provider.ErrUnavailable
+		}
+		return ErrNotFound
+	}}}
+	got, err := jobs.refresh(t.Context(), Scope{}, job)
+	if err != nil || got != job || calls != 1 {
+		t.Fatalf("did not preserve delivered result %+v: %v", got, err)
+	}
+	if _, err := jobs.refresh(t.Context(), Scope{}, job); err != ErrNotFound {
+		t.Fatalf("invisible result %v", err)
 	}
 }

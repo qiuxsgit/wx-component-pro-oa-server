@@ -10,7 +10,6 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-common/accesskey"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/callback"
-	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/oaedit"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/officialcontent"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/officialreply"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/provider"
@@ -18,7 +17,7 @@ import (
 )
 
 // RegisterInternal receives only signed, non-replayed provider requests on internal routes.
-func RegisterInternal(r *gin.Engine, key, secret string, mc cache.Cache, content *officialcontent.Service, replies officialreply.Handler, images officialcontent.ImageJobs, client *provider.Client) {
+func RegisterInternal(r *gin.Engine, key, secret string, mc cache.Cache, content *officialcontent.Service, replies officialreply.Handler, client *provider.Client) {
 	g := r.Group("/internal/oa", noStore, func(c *gin.Context) {
 		sig, err := accesskey.Parse(c.Request.Header, time.Now())
 		if err != nil || sig.Key != key || c.Request.URL.RawQuery != "" || c.Request.URL.ForceQuery {
@@ -71,18 +70,7 @@ func RegisterInternal(r *gin.Engine, key, secret string, mc cache.Cache, content
 		reply, err := replies.HandleWithReply(ctx, &in.Message, in.TenantID, in.Binding)
 		return gin.H{"Reply": reply}, err
 	}))
-	g.POST("/image-provider", signedHandler(func(ctx context.Context, in struct{ TaskID string }) (any, error) {
-		provider, disabled, err := images.ToAPIsWebhookProvider(ctx, in.TaskID)
-		return gin.H{"Provider": provider, "Disabled": disabled}, err
-	}))
-	g.POST("/image-receipt", signedHandler(func(ctx context.Context, in struct {
-		Provider int64
-		Event    string
-		Task     oaedit.ToAPIsImageTask
-	}) (any, error) {
-		return struct{}{}, images.ReceiveToAPIsWebhook(ctx, in.Provider, in.Event, in.Task)
-	}))
-	g.POST("/reconcile", signedHandler(func(ctx context.Context, in struct{ Limit int }) (any, error) { return images.Reconcile(ctx, in.Limit) }))
+
 }
 
 func signedHandler[T any](handle func(context.Context, T) (any, error)) gin.HandlerFunc {

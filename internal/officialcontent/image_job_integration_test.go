@@ -3,211 +3,103 @@
 package officialcontent
 
 import (
-	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
-	"fmt"
-	"image"
-	"image/png"
-	"net/http"
-	"net/http/httptest"
-	"sync"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/aicredit"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/gfs"
-	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/oaedit"
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/provider"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/testdb"
 )
 
-type imageBillingProbe struct {
-	mu       sync.Mutex
-	entry    aicredit.Entry
-	finishes int
-	usage    *oaedit.ImageUsage
-}
-
-func (b *imageBillingProbe) QuoteImage(context.Context, int64, oaedit.ImageSpec) (aicredit.ImageQuote, error) {
-	return aicredit.ImageQuote{Points: 30, Exact: true, Enabled: true, Meter: oaedit.ImageCount}, nil
-}
-
-func (b *imageBillingProbe) BeginImage(_ context.Context, in aicredit.ImageBegin) (aicredit.Entry, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.entry.ID != 0 {
-		return b.entry, aicredit.ErrAlreadyStarted
-	}
-	if in.ConfirmedPoints != 30 {
-		return aicredit.Entry{}, aicredit.ErrQuoteChanged
-	}
-	b.entry = aicredit.Entry{ID: 72, Held: 30, State: aicredit.Running, DeadlineAt: in.Deadline.Unix()}
-	return b.entry, nil
-}
-
-func (b *imageBillingProbe) FinishImage(_ context.Context, in aicredit.ImageFinish) error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.entry.State == aicredit.Running {
-		b.finishes++
-		b.usage = in.Usage
-		b.entry.State = aicredit.Released
-		if in.Usage != nil {
-			b.entry.State, b.entry.Points = aicredit.Settled, 30
-		}
-	}
-	return nil
-}
-
-func (b *imageBillingProbe) ImageCreditEntry(context.Context, int64, int64) (aicredit.Entry, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.entry, nil
-}
-
-func setupImageJob(t *testing.T, allowUpload bool, started, resume chan struct{}) (ImageJobs, Scope, ImageJobInput, *imageBillingProbe, *atomic.Int64) {
+func setupImageJob(t *testing.T) (ImageJobs, Scope, ImageJobInput) {
 	t.Helper()
-	db := testdb.Open(t)
-	repo := NewRepository(db, testdb.IDGen(t, db, "official_platform_draft", "official_draft_asset", "official_image_job"))
-	scope := Scope{TenantID: 975512, AppID: "wximage", Recheck: func(context.Context) error { return nil }}
+	svc, s := platformDraftFixture(t)
+	db := svc.Jobs.db
+	svc.Jobs.ids = testdb.IDGen(t, db, "official_platform_draft", "official_draft_asset", "official_image_link")
 	t.Cleanup(func() {
-		for _, table := range []string{"official_image_job", "official_draft_asset", "official_platform_draft"} {
-			testdb.Exec(t, db, "DELETE FROM "+table+" WHERE tenant_id=? AND appid=?", scope.TenantID, scope.AppID)
+		for _, table := range []string{"official_image_link", "official_draft_asset"} {
+			testdb.Exec(t, db, "DELETE FROM "+table+" WHERE tenant_id=? AND appid=?", s.TenantID, s.AppID)
 		}
 	})
-	var pic bytes.Buffer
-	if err := png.Encode(&pic, image.NewRGBA(image.Rect(0, 0, 2, 3))); err != nil {
-		t.Fatal(err)
-	}
-
-	var calls atomic.Int64
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/v1/upload":
-			if !allowUpload {
-				w.WriteHeader(http.StatusBadGateway)
-				return
-			}
-			_, _ = fmt.Fprintln(w, `{"code":0,"data":{"val":19}}`)
-		default:
-			t.Errorf("unexpected endpoint %s", r.URL.Path)
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	t.Cleanup(server.Close)
-	client, err := storageClient(t, server.URL, "wxcp")
+	s.Recheck = func(context.Context) error { return nil }
+	store, err := storageClient(t, "", "source")
 	if err != nil {
 		t.Fatal(err)
 	}
-	content := New(Deps{Jobs: repo, GFS: func(context.Context) (*gfs.Client, error) { return client, nil }})
-	draft, err := content.CreatePlatformDraft(t.Context(), scope, []PlatformArticle{{Title: "待生成封面"}})
+	svc.GFS = func(context.Context) (*gfs.Client, error) { return store, nil }
+	draft, err := svc.CreatePlatformDraft(t.Context(), s, []PlatformArticle{{Title: "文章"}})
 	if err != nil {
 		t.Fatal(err)
-	}
-	wallet := &imageBillingProbe{}
-	jobs := ImageJobs{
-		Content: content, Credits: wallet,
-		CheckOwner: func(context.Context, Scope) error { return nil },
-		Generate: func(ctx context.Context, run imageRun) (oaedit.GeneratedImage, error) {
-			calls.Add(1)
-			if started != nil {
-				close(started)
-				<-resume
-			}
-			if ctx.Err() != nil || run.Prompt != "configured\n\n做一张封面" || run.EntryID != 72 {
-				t.Errorf("unexpected generation input %+v: %v", run, ctx.Err())
-			}
-			return oaedit.GeneratedImage{Bytes: pic.Bytes(), Usage: &oaedit.ImageUsage{OutputImages: 1}}, nil
-		},
-		Model: func(context.Context) (oaedit.SelectedImageModel, error) {
-			return oaedit.SelectedImageModel{ID: 3, Name: "Seedream", Model: "doubao-seedream-4-0-250828",
-				Fragments: map[string]string{"image_cover": "configured"},
-				Spec:      oaedit.ImageSpec{Width: 2, Height: 3}, Meter: oaedit.ImageCount}, nil
-		},
 	}
 	points := int64(30)
-	return jobs, scope, ImageJobInput{DraftID: draft.ID, ArticleID: draft.Articles[0].ID,
-		Purpose: "cover", Prompt: "做一张封面", RequestID: "c18ac098-774b-45c9-a5e5-6739c9d04d95", Points: &points}, wallet, &calls
+	return ImageJobs{Content: svc}, s, ImageJobInput{DraftID: draft.ID, ArticleID: draft.Articles[0].ID, Purpose: "body", Prompt: "海边", Points: &points, QuoteID: "quote", RequestID: "c18ac098-774b-45c9-a5e5-6739c9d04d95"}
 }
 
-func waitImageJob(t *testing.T, svc ImageJobs, scope Scope, id int64) ImageJob {
-	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		job, err := svc.Get(t.Context(), scope, id)
-		if err != nil {
-			t.Fatal(err)
+func TestLostImageResponseRecoveredWithSameRequest(t *testing.T) {
+	j, s, in := setupImageJob(t)
+	calls := 0
+	j.provider.call = func(_ context.Context, path string, input, output any) error {
+		calls++
+		req := input.(imageRequest)
+		if req.ActorID != 9 || req.RequestID != in.RequestID || req.JobID != 0 {
+			t.Fatalf("bad request: %+v", req)
 		}
-		if job.State == "succeeded" || job.State == "failed" {
-			return job
+		if calls == 1 && path == "images/jobs" {
+			return provider.ErrUnavailable
 		}
-		time.Sleep(15 * time.Millisecond)
+		if path != "images/jobs/query" {
+			t.Fatalf("unexpected call %s", path)
+		}
+		return json.Unmarshal([]byte(`{"Result":{"id":"54","state":"running","frozen_points":"30"}}`), output)
 	}
-	t.Fatal("image job did not finish")
-	return ImageJob{}
+	job, err := j.Start(t.Context(), s, 9, in)
+	if err != nil || job.ID <= 0 || job.FrozenPoints != 30 || calls != 2 {
+		t.Fatalf("job=%+v err=%v calls=%d", job, err, calls)
+	}
+	other := s
+	other.AppID = "wx_other"
+	if _, err = j.Get(t.Context(), other, job.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("cross account %v", err)
+	}
+	other = s
+	other.TenantID++
+	if _, err = j.Get(t.Context(), other, job.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("cross workspace %v", err)
+	}
+	in.Prompt = "另一张"
+	if _, err = j.Start(t.Context(), s, 9, in); !errors.Is(err, aicredit.ErrDuplicate) {
+		t.Fatalf("changed input %v", err)
+	}
 }
 
-func TestImageJobRecoversAfterClientDisconnect(t *testing.T) {
-	started, resume := make(chan struct{}), make(chan struct{})
-	jobs, scope, input, wallet, calls := setupImageJob(t, true, started, resume)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	quote, err := jobs.Quote(ctx, scope, input)
-	if err != nil || quote.Points != 30 || !quote.Exact {
-		t.Fatalf("quote=%+v err=%v", quote, err)
+func TestImageHistoryScopeAfterRebinding(t *testing.T) {
+	j, s, in := setupImageJob(t)
+	j.provider.call = func(_ context.Context, path string, _, out any) error {
+		if path == "images/jobs" {
+			return json.Unmarshal([]byte(`{"Result":{"id":"54","state":"running"}}`), out)
+		}
+		return json.Unmarshal([]byte(`{"Error":"not_found"}`), out)
 	}
-	job, err := jobs.Start(ctx, scope, 7, input)
+	before := provider.WithAccess(t.Context(), provider.Access{Binding: "first"})
+	old, err := j.Start(before, s, 9, in)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cancel()
-	select {
-	case <-started:
-	case <-time.After(3 * time.Second):
-		close(resume)
-		t.Fatal("generation did not start")
+	after := provider.WithAccess(t.Context(), provider.Access{Binding: "second"})
+	for _, ctx := range []context.Context{before, after} {
+		if _, err := j.Get(ctx, s, old.ID); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("old detail %v", err)
+		}
+		items, err := j.List(ctx, s, in.DraftID, in.ArticleID)
+		if err != nil || len(items) != 0 {
+			t.Fatalf("old history %+v, %v", items, err)
+		}
 	}
-	close(resume)
-	if _, err := jobs.Get(t.Context(), Scope{TenantID: scope.TenantID + 1, AppID: scope.AppID}, job.ID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("cross tenant job: %v", err)
-	}
-	done := waitImageJob(t, jobs, scope, job.ID)
-	if done.State != "succeeded" || done.AssetID <= 0 || done.ChargedPoints != 30 || calls.Load() != 1 {
-		t.Fatalf("job=%+v calls=%d", done, calls.Load())
-	}
-	items, err := jobs.List(t.Context(), scope, input.DraftID, input.ArticleID)
-	if err != nil || len(items) != 1 || items[0].AssetID != done.AssetID {
-		t.Fatalf("stored results %+v err=%v", items, err)
-	}
-	wallet.mu.Lock()
-	defer wallet.mu.Unlock()
-	if wallet.finishes != 1 || wallet.usage == nil || wallet.usage.OutputImages != 1 {
-		t.Fatalf("settlements=%d usage=%+v", wallet.finishes, wallet.usage)
-	}
-}
-
-func TestImageJobDeduplicatesAndReleasesFailedSave(t *testing.T) {
-	jobs, scope, input, wallet, calls := setupImageJob(t, false, nil, nil)
-	job, err := jobs.Start(t.Context(), scope, 7, input)
-	if err != nil {
-		t.Fatal(err)
-	}
-	done := waitImageJob(t, jobs, scope, job.ID)
-	if done.State != "failed" || done.ChargedPoints != 0 || done.AssetID != 0 {
-		t.Fatalf("job=%+v", done)
-	}
-	duplicate, err := jobs.Start(t.Context(), scope, 7, input)
-	if err != nil || duplicate.ID != job.ID || calls.Load() != 1 {
-		t.Fatalf("duplicate=%+v calls=%d err=%v", duplicate, calls.Load(), err)
-	}
-	input.Prompt = "另一张图"
-	if _, err := jobs.Start(t.Context(), scope, 7, input); !errors.Is(err, aicredit.ErrDuplicate) {
-		t.Fatalf("conflicting request returned %v", err)
-	}
-	wallet.mu.Lock()
-	defer wallet.mu.Unlock()
-	if wallet.finishes != 1 || wallet.usage != nil {
-		t.Fatalf("settlements=%d usage=%+v", wallet.finishes, wallet.usage)
+	next, err := j.Start(after, s, 9, in)
+	if err != nil || next.ID == old.ID {
+		t.Fatalf("new binding reused old link %+v, %v", next, err)
 	}
 }

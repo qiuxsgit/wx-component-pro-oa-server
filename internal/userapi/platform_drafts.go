@@ -1,12 +1,10 @@
 package userapi
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"net/http"
-	"time"
 
 	oa "gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/officialcontent"
 	"github.com/gin-gonic/gin"
@@ -121,14 +119,15 @@ func (a *API) registerPlatformDrafts(register contentRegister) {
 		if !ok {
 			return nil, oa.ErrNotFound
 		}
-		data, contentType, err := service.ReadDraftAsset(c.Request.Context(), scope, id)
+		address, err := service.DraftAssetPreview(c.Request.Context(), scope, id)
 		if err != nil {
 			return nil, err
 		}
-		c.Header("Content-Type", contentType)
 		c.Header("Cache-Control", "private, no-store")
-		c.Header("X-Content-Type-Options", "nosniff")
-		http.ServeContent(c.Writer, c.Request, "", time.Time{}, bytes.NewReader(data))
+		c.Header("Referrer-Policy", "no-referrer")
+		c.Header("Location", address)
+		c.Status(http.StatusFound)
+		c.Writer.WriteHeaderNow()
 		return nil, nil
 	})
 }

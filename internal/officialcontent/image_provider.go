@@ -2,10 +2,9 @@ package officialcontent
 
 import (
 	"context"
-	"strconv"
-	"time"
 
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/aicredit"
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/gfs"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/oaedit"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/provider"
 )
@@ -15,61 +14,60 @@ type imageProvider struct {
 }
 
 func NewImageJobs(content *Service, client *provider.Client) ImageJobs {
-	p := imageProvider{client.Call}
-	return ImageJobs{
-		Content: content, Credits: p,
-		Model: func(ctx context.Context) (oaedit.SelectedImageModel, error) {
-			return imageCall[oaedit.SelectedImageModel](ctx, p, "model", struct{}{})
-		},
-		Generate: func(ctx context.Context, in imageRun) (oaedit.GeneratedImage, error) {
-			return imageCall[oaedit.GeneratedImage](ctx, p, "generate", in)
-		},
-		SubmitToAPIs: func(ctx context.Context, in imageRun) (oaedit.ToAPIsImageTask, error) {
-			return imageCall[oaedit.ToAPIsImageTask](ctx, p, "submit", in)
-		},
-		QueryToAPIs: func(ctx context.Context, in imageRun) (oaedit.ToAPIsImageTask, error) {
-			return imageCall[oaedit.ToAPIsImageTask](ctx, p, "query", in)
-		},
-		DownloadToAPIs: func(ctx context.Context, url string) ([]byte, error) {
-			return imageCall[[]byte](ctx, p, "download", url)
-		},
-		CheckOwner: func(ctx context.Context, scope Scope) error {
-			_, err := client.Account(ctx, strconv.FormatInt(scope.TenantID, 10), scope.AppID, "operations", "")
-			return err
-		},
+	return ImageJobs{Content: content, provider: imageProvider{client.Call}}
+}
+
+type imageRequest struct {
+	WorkspaceID int64  `json:"workspace_id,string"`
+	AppID       string `json:"app_id"`
+	ActorID     int64  `json:"actor_id,string"`
+	Purpose     string `json:"purpose,omitempty"`
+	Prompt      string `json:"prompt,omitempty"`
+	RequestID   string `json:"request_id,omitempty"`
+	QuoteID     string `json:"quote_id,omitempty"`
+	Points      *int64 `json:"points,string,omitempty"`
+	JobID       int64  `json:"job_id,string,omitempty"`
+}
+
+type imageResult struct {
+	ID             int64     `json:"id,string"`
+	State          string    `json:"state"`
+	FrozenPoints   int64     `json:"frozen_points,string"`
+	ChargedPoints  int64     `json:"charged_points,string"`
+	BillingPending bool      `json:"billing_pending"`
+	Failure        string    `json:"error"`
+	File           imageFile `json:"file"`
+}
+
+type imageFile struct {
+	Origin      string `json:"origin"`
+	ID          string `json:"id"`
+	ContentType string `json:"content_type"`
+	Size        int64  `json:"size"`
+}
+
+func (p imageProvider) quote(ctx context.Context, s Scope, actor int64, in ImageJobInput) (ImageQuote, error) {
+	return imageCall[ImageQuote](ctx, p, "quote", imageRequest{WorkspaceID: s.TenantID, AppID: s.AppID, ActorID: actor, Purpose: in.Purpose, Prompt: in.Prompt})
+}
+
+func (p imageProvider) create(ctx context.Context, s Scope, actor int64, in ImageJobInput) (imageResult, error) {
+	return imageCall[imageResult](ctx, p, "jobs", imageRequest{WorkspaceID: s.TenantID, AppID: s.AppID, ActorID: actor, Purpose: in.Purpose, Prompt: in.Prompt, RequestID: in.RequestID, QuoteID: in.QuoteID, Points: in.Points})
+}
+
+func (p imageProvider) query(ctx context.Context, s Scope, actor, id int64, request string) (imageResult, error) {
+	if id != 0 {
+		request = ""
 	}
+	return imageCall[imageResult](ctx, p, "jobs/query", imageRequest{WorkspaceID: s.TenantID, AppID: s.AppID, ActorID: actor, JobID: id, RequestID: request})
 }
 
-type imageRun struct {
-	WorkspaceID, ActorID, JobID, EntryID int64
-	AppID, Operation, Prompt, TaskID     string
-	Deadline                             time.Time
-	Model                                oaedit.SelectedImageModel
-}
-
-func (job ImageJob) run(scope Scope, actorID int64, model oaedit.SelectedImageModel) imageRun {
-	model.Fragments = nil
-	return imageRun{WorkspaceID: scope.TenantID, ActorID: actorID, JobID: job.ID, EntryID: job.creditID, AppID: scope.AppID,
-		Operation: imageOperation(job.Purpose), Prompt: job.prompt, Deadline: job.deadline, Model: model}
-}
-
-func imageOperation(purpose string) string {
-	if purpose == "cover" {
-		return "generate_cover"
-	}
-	return "generate_image"
-}
-
-func imageCall[T any](ctx context.Context, p imageProvider, action string, input any) (T, error) {
+func imageCall[T any](ctx context.Context, p imageProvider, action string, in imageRequest) (T, error) {
 	var out struct {
 		Result T
 		Error  string
 	}
-	if err := p.call(ctx, "images/"+action, input, &out); err != nil {
-		if action == "submit" {
-			return out.Result, oaedit.ErrToAPIsSubmissionUnknown
-		}
-		return out.Result, aicredit.ErrUnavailable
+	if err := p.call(ctx, "images/"+action, in, &out); err != nil {
+		return out.Result, err
 	}
 	switch out.Error {
 	case "":
@@ -80,39 +78,19 @@ func imageCall[T any](ctx context.Context, p imageProvider, action string, input
 		return out.Result, oaedit.ErrModelNotFound
 	case "price":
 		return out.Result, oaedit.ErrPriceUnavailable
+	case "prompt":
+		return out.Result, oaedit.ErrPromptMissing
+	case "storage":
+		return out.Result, gfs.ErrNotConfigured
+	case "not_found":
+		return out.Result, ErrNotFound
 	case "input":
 		return out.Result, aicredit.ErrInput
 	case "insufficient":
 		return out.Result, aicredit.ErrInsufficient
 	case "duplicate":
 		return out.Result, aicredit.ErrDuplicate
-	case "started":
-		return out.Result, aicredit.ErrAlreadyStarted
-	case "rejected":
-		return out.Result, oaedit.ErrToAPIsSubmissionRejected
-	case "unknown":
-		return out.Result, oaedit.ErrToAPIsSubmissionUnknown
 	default:
 		return out.Result, aicredit.ErrUnavailable
 	}
-}
-
-func (p imageProvider) QuoteImage(ctx context.Context, id int64, spec oaedit.ImageSpec) (aicredit.ImageQuote, error) {
-	return imageCall[aicredit.ImageQuote](ctx, p, "quote", struct {
-		ModelID int64
-		Spec    oaedit.ImageSpec
-	}{id, spec})
-}
-
-func (p imageProvider) BeginImage(ctx context.Context, in aicredit.ImageBegin) (aicredit.Entry, error) {
-	return imageCall[aicredit.Entry](ctx, p, "begin", in)
-}
-
-func (p imageProvider) FinishImage(ctx context.Context, in aicredit.ImageFinish) error {
-	_, err := imageCall[struct{}](ctx, p, "finish", in)
-	return err
-}
-
-func (p imageProvider) ImageCreditEntry(ctx context.Context, workspaceID, entryID int64) (aicredit.Entry, error) {
-	return imageCall[aicredit.Entry](ctx, p, "entry", struct{ WorkspaceID, EntryID int64 }{workspaceID, entryID})
 }

@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
-	"strings"
 	"testing"
 
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/cache"
@@ -34,10 +33,8 @@ func TestDraftAssetRoundTripAndScope(t *testing.T) {
 		switch {
 		case r.URL.Path == "/v1/upload":
 			_, _ = fmt.Fprintf(w, `{"code":0,"data":{"val":%d}}`, gfsID)
-		case strings.HasPrefix(r.URL.Path, "/read/url/"):
-			reads++
-			_, _ = fmt.Fprintf(w, `{"code":0,"data":{"val":%q}}`, "http://"+r.Host+"/object")
 		case r.URL.Path == "/object":
+			reads++
 			_, _ = w.Write(imageBytes.Bytes())
 		default:
 			t.Errorf("unexpected GFS call %s", r.URL.Path)
@@ -105,8 +102,6 @@ func TestPushStoresCoverSeparatelyAndReusesLegacyMedia(t *testing.T) {
 	var coverUploads, bodyUploads int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case strings.HasPrefix(r.URL.Path, "/read/url/"):
-			_, _ = fmt.Fprintf(w, `{"code":0,"data":{"val":%q}}`, "http://"+r.Host+"/object")
 		case r.URL.Path == "/object":
 			_, _ = w.Write(data.Bytes())
 		case r.URL.Path == "/cgi-bin/material/add_material":
@@ -193,15 +188,18 @@ func storageClient(t *testing.T, host, origin string) (*gfs.Client, error) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Origin, Path string
-			FileID       int64
+			FileID, Use  string
 		}
 		if r.URL.Path != "/api/v1/internal/oa/storage" || json.NewDecoder(r.Body).Decode(&in) != nil || in.Origin != "" && in.Origin != origin {
 			w.WriteHeader(400)
 			return
 		}
 		var out any = map[string]string{"origin": origin}
-		if in.FileID > 0 {
-			out = map[string]string{"url": host + "/read/url/test"}
+		if in.FileID != "" {
+			if in.Use != "wechat" {
+				t.Errorf("unexpected use %q", in.Use)
+			}
+			out = map[string]string{"url": host + "/object"}
 		}
 		if in.Path != "" {
 			out = gfs.UploadResponse{GFSHost: host, PolicyData: gfs.PolicyData{AppID: origin}}
