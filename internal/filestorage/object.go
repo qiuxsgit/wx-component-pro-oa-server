@@ -31,6 +31,10 @@ func (c *Client) PreviewURL(ctx context.Context, fileID int64) (string, error) {
 	return c.readURL(ctx, fileID, "preview")
 }
 
+func (c *Client) FetchURL(ctx context.Context, fileID int64) (string, error) {
+	return c.readURL(ctx, fileID, "fetch")
+}
+
 // ReadObject is only used when uploading an unmapped asset to WeChat.
 func (c *Client) ReadObject(ctx context.Context, fileID, maxBytes int64) ([]byte, error) {
 	address, err := c.readURL(ctx, fileID, "wechat")

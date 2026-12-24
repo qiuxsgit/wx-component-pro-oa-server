@@ -62,12 +62,34 @@ func (s *Service) ConfirmDraftAsset(ctx context.Context, scope Scope, receipt fi
 	return asset, err
 }
 
-func (s *Service) DraftAssetPreview(ctx context.Context, scope Scope, id int64) (string, error) {
+func (s *Service) DraftAssetURL(ctx context.Context, scope Scope, id int64, fetch bool) (string, error) {
 	asset, err := s.DraftAsset(ctx, scope, id)
 	if err != nil {
 		return "", err
 	}
+	if fetch {
+		return s.Storage.FetchURL(ctx, asset.FileID)
+	}
 	return s.Storage.PreviewURL(ctx, asset.FileID)
+}
+
+// Sign only the covers of one draft. A missing original must not block editing the text.
+func (s *Service) CoverFetchURLs(ctx context.Context, scope Scope, draft PlatformDraft) map[string]string {
+	urls := make(map[string]string)
+	for _, article := range draft.Articles {
+		key := article.CoverAssetID
+		if key == "" || urls[key] != "" {
+			continue
+		}
+		id, err := strconv.ParseInt(key, 10, 64)
+		if err != nil || id <= 0 {
+			continue
+		}
+		if address, err := s.DraftAssetURL(ctx, scope, id, true); err == nil {
+			urls[key] = address
+		}
+	}
+	return urls
 }
 
 func (s *Service) ReadDraftAsset(ctx context.Context, scope Scope, id int64) ([]byte, string, error) {

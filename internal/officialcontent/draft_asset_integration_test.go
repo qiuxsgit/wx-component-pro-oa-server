@@ -63,9 +63,25 @@ func TestDraftAssetRoundTripAndScope(t *testing.T) {
 	wrongTenant.TenantID++
 	wrongApp.AppID = "wxother"
 	for _, denied := range []Scope{wrongTenant, wrongApp} {
+		if _, err := svc.DraftAssetURL(t.Context(), denied, asset.ID, true); !errors.Is(err, ErrNotFound) {
+			t.Fatal("cross-account direct URL issued", err)
+		}
 		if _, _, err := svc.ReadDraftAsset(t.Context(), denied, asset.ID); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("wrong scope got %v", err)
 		}
+	}
+	url, err := svc.DraftAssetURL(t.Context(), scope, asset.ID, true)
+	if err != nil || url != srv.URL+"/object" {
+		t.Fatal("no direct object address", err)
+	}
+	id := strconv.FormatInt(asset.ID, 10)
+	draft := PlatformDraft{Articles: []PlatformArticle{{CoverAssetID: id}, {CoverAssetID: id}, {CoverAssetID: ""}}}
+	urls := svc.CoverFetchURLs(t.Context(), scope, draft)
+	if len(urls) != 1 || urls[id] != url {
+		t.Fatal("draft detail missing cover address")
+	}
+	if len(svc.CoverFetchURLs(t.Context(), wrongApp, draft)) != 0 {
+		t.Fatal("cross-account cover link")
 	}
 	if reads != 0 {
 		t.Fatalf("denied caller initiated %d reads", reads)
@@ -190,7 +206,7 @@ func storageClient(t *testing.T, host string, size int64) (*filestorage.Client, 
 		}
 		var out any
 		switch in.Use {
-		case "wechat", "preview":
+		case "wechat", "preview", "fetch":
 			if in.FileID == "" {
 				t.Error("missing file reference")
 			}

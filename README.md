@@ -42,7 +42,7 @@
 
 切换生图前暂停旧入口，核对在途任务和冻结点数，再升级服务商、OA 服务及工作台。保留旧表，不迁移旧任务。新任务只通过签名接口 `images/quote`、`images/jobs` 和 `images/jobs/query` 访问服务商，OA 不运行补偿。已生成图片在查询时按 `official_image_link` 幂等关联为草稿资产。
 
-草稿图片预览按账号核验资产，返回禁止缓存的 302 跳转到临时公网地址。封面重新裁剪需要存储端允许工作台来源跨域 GET，请在目标浏览器验证读图和 Canvas 导出。上传微信优先复用素材映射，缺少映射时按 `wechat` 用途读取原图。生产上线前核对 OA 与 Bucket 的地域、内网 DNS 和 HTTPS 连通性，内网失败不会改走公网。草稿图片先向 `POST /draft-assets/prepare` 申请表单，浏览器直传到存储，再通过 `POST /draft-assets` 确认票据和文件标识。OA 只保存平台文件 ID。
+草稿图片预览按账号核验资产，返回禁止缓存的 302 跳转到临时公网地址。草稿详情按封面资产 ID 返回 `cover_fetch_urls`，单个封面任务交付时附带 `fetch_url`。链接缺失或失效时可通过 `GET /draft-assets/:id?use=fetch` 重新鉴权取址。封面重新裁剪需要存储端允许工作台来源跨域 GET，请在目标浏览器验证读图和 Canvas 导出。上传微信优先复用素材映射，缺少映射时按 `wechat` 用途读取原图。生产上线前核对 OA 与 Bucket 的地域、内网 DNS 和 HTTPS 连通性，内网失败不会改走公网。草稿图片先向 `POST /draft-assets/prepare` 申请表单，浏览器直传到存储，再通过 `POST /draft-assets` 确认票据和文件标识。OA 只保存平台文件 ID。
 
 存量环境升级文件存储时，暂停文件写入、微信推送和生图任务。由两库流水线先执行增量 SQL，再由迁移流水线运行服务商 `admin-cli migrate-file-storage` 的预检、执行及核验。若同时从旧服务商库首次导入运营表，先完成 `migrate-operations`，再迁移文件引用。核验通过后协调切换两个服务及工作台，原文件仍保存在 GFS。
 

@@ -28,6 +28,8 @@ func TestReadPurpose(t *testing.T) {
 			t.Errorf("unexpected reference %+v", in)
 		}
 		switch in["use"] {
+		case "fetch":
+			_, _ = fmt.Fprint(w, `{"code":200,"data":{"url":"https://oss.example/direct"}}`)
 		case "preview":
 			_, _ = fmt.Fprintf(w, `{"code":200,"data":{"URL":"https://bucket.example/preview/%d"}}`, calls)
 		case "wechat":
@@ -53,6 +55,10 @@ func TestReadPurpose(t *testing.T) {
 		if err != nil || url != fmt.Sprintf("https://bucket.example/preview/%d", i) {
 			t.Fatalf("preview %q, %v", url, err)
 		}
+	}
+	url, err := c.FetchURL(ctx, file)
+	if err != nil || url != "https://oss.example/direct" {
+		t.Fatal("missing browser fetch URL", err)
 	}
 }
 

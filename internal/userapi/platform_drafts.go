@@ -113,12 +113,16 @@ func (a *API) registerPlatformDrafts(register contentRegister) {
 		if !ok {
 			return nil, oa.ErrNotFound
 		}
-		address, err := service.DraftAssetPreview(c.Request.Context(), scope, id)
+		fetch := c.Query("use") == "fetch"
+		address, err := service.DraftAssetURL(c.Request.Context(), scope, id, fetch)
 		if err != nil {
 			return nil, err
 		}
 		c.Header("Cache-Control", "private, no-store")
 		c.Header("Referrer-Policy", "no-referrer")
+		if fetch {
+			return gin.H{"url": address}, nil
+		}
 		c.Header("Location", address)
 		c.Status(http.StatusFound)
 		c.Writer.WriteHeaderNow()

@@ -35,7 +35,12 @@ func (j ImageJobs) apply(ctx context.Context, s Scope, job ImageJob, result imag
 			}
 			// A completed job can outlive the active storage configuration.
 			// Verify its source and workspace without downloading the image.
-			if _, err := j.Content.Storage.PreviewURL(ctx, asset.FileID); err != nil {
+			if job.Purpose == "cover" {
+				job.FetchURL, err = j.Content.Storage.FetchURL(ctx, asset.FileID)
+			} else {
+				_, err = j.Content.Storage.PreviewURL(ctx, asset.FileID)
+			}
+			if err != nil {
 				return ImageJob{}, err
 			}
 		}

@@ -65,11 +65,12 @@ func TestConcurrentImageQueriesReuseAsset(t *testing.T) {
 
 func TestGeneratedAssetFirstBindingChecksStorageWithoutReplayingJob(t *testing.T) {
 	j, s, in := setupImageJob(t)
+	in.Purpose = "cover"
 	var available atomic.Bool
 	var previews atomic.Int32
 	storage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]string
-		if json.NewDecoder(r.Body).Decode(&body) != nil || body["use"] != "preview" || body["file_id"] != "37" {
+		if json.NewDecoder(r.Body).Decode(&body) != nil || body["use"] != "fetch" || body["file_id"] != "37" {
 			t.Errorf("unexpected storage request %+v", body)
 		}
 		previews.Add(1)
@@ -108,7 +109,7 @@ func TestGeneratedAssetFirstBindingChecksStorageWithoutReplayingJob(t *testing.T
 	}
 	available.Store(true)
 	linked, err := j.Get(ctx, s, job.ID)
-	if err != nil || linked.AssetID == 0 || !linked.BillingPending {
+	if err != nil || linked.AssetID == 0 || linked.FetchURL != "https://files.example/37" || !linked.BillingPending {
 		t.Fatalf("failed to recover: %+v %v", linked, err)
 	}
 	available.Store(false)

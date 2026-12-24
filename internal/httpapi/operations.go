@@ -107,7 +107,7 @@ func RegisterOperations(g *gin.RouterGroup, client *provider.Client, business ht
 			return
 		}
 		defer resp.Body.Close() //nolint:errcheck // Read-only response.
-		for _, h := range []string{"Content-Type", "Content-Range", "Accept-Ranges", "Content-Disposition", "Last-Modified"} {
+		for _, h := range []string{"Cache-Control", "Content-Type", "Content-Range", "Accept-Ranges", "Content-Disposition", "Last-Modified"} {
 			if v := resp.Header.Get(h); v != "" {
 				c.Header(h, v)
 			}

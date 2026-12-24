@@ -41,6 +41,7 @@ type ImageJob struct {
 	Purpose        string `json:"purpose"`
 	State          string `json:"state"`
 	AssetID        int64  `json:"asset_id,string,omitempty"`
+	FetchURL       string `json:"fetch_url,omitempty"`
 	FrozenPoints   int64  `json:"frozen_points,string"`
 	ChargedPoints  int64  `json:"charged_points,string"`
 	BillingPending bool   `json:"billing_pending,omitempty"`
@@ -151,6 +152,7 @@ func (j ImageJobs) List(ctx context.Context, s Scope, draftID int64, articleID s
 		if err != nil {
 			return nil, err
 		}
+		current.FetchURL = "" // History uses stable asset previews.
 		jobs = append(jobs, current)
 	}
 	return jobs, nil

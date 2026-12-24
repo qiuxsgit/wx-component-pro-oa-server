@@ -64,6 +64,13 @@ func (a *API) registerOfficialContent(g *gin.RouterGroup) {
 				contentError(c, err)
 				return
 			}
+			if draft, ok := data.(oa.PlatformDraft); ok {
+				c.Header("Cache-Control", "private, no-store")
+				data = struct {
+					oa.PlatformDraft
+					CoverFetchURLs map[string]string `json:"cover_fetch_urls,omitempty"`
+				}{draft, svc.CoverFetchURLs(c.Request.Context(), scope, draft)}
+			}
 			if !c.Writer.Written() {
 				httpx.OK(c, data)
 			}

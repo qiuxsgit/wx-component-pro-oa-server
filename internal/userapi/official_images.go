@@ -19,6 +19,15 @@ func (a *API) registerOfficialImages(register contentRegister) {
 	if jobs == nil {
 		return
 	}
+	result := func(c *gin.Context, scope oa.Scope, job oa.ImageJob, err error) (any, error) {
+		if err == nil && job.Purpose == "cover" && job.AssetID > 0 {
+			c.Header("Cache-Control", "private, no-store")
+			if job.FetchURL == "" {
+				job.FetchURL, _ = jobs.Content.DraftAssetURL(c.Request.Context(), scope, job.AssetID, true)
+			}
+		}
+		return imageJobResponse(c, job, err)
+	}
 	register("POST", "/image-jobs/quote", permContentManage, "", func(c *gin.Context, scope oa.Scope) (any, error) {
 		var input oa.ImageJobInput
 		if err := bindContent(c, &input); err != nil {
@@ -36,7 +45,7 @@ func (a *API) registerOfficialImages(register contentRegister) {
 		if err == nil {
 			oplog.SetDetail(c, map[string]any{"image_job_id": strconv.FormatInt(job.ID, 10), "purpose": job.Purpose})
 		}
-		return imageJobResponse(c, job, err)
+		return result(c, scope, job, err)
 	})
 	register("GET", "/image-jobs/:id", permMember, "", func(c *gin.Context, scope oa.Scope) (any, error) {
 		id, ok := positiveID(c.Param("id"))
@@ -44,7 +53,7 @@ func (a *API) registerOfficialImages(register contentRegister) {
 			return nil, oa.ErrNotFound
 		}
 		job, err := jobs.Get(c.Request.Context(), scope, id)
-		return imageJobResponse(c, job, err)
+		return result(c, scope, job, err)
 	})
 	register("GET", "/image-jobs", permMember, "", func(c *gin.Context, scope oa.Scope) (any, error) {
 		draftID, ok := positiveID(c.Query("draft_id"))
