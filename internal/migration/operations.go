@@ -95,6 +95,8 @@ func copyTable(ctx context.Context, src, dst *sql.Tx, table string, loc *time.Lo
 	// New file references are populated by admin-cli after importing the original columns.
 	if !slices.Equal(cols, want) {
 		switch table {
+		case "official_draft_push":
+			want = slices.DeleteFunc(want, func(c string) bool { return c == "platform_articles" })
 		case "official_platform_draft":
 			want = slices.DeleteFunc(want, func(c string) bool { return c == "storage_cover_uploads" })
 		case "official_draft_asset", "official_draft_media":

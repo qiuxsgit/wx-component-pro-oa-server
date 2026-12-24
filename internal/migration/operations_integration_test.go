@@ -40,6 +40,8 @@ func fixture(t *testing.T, legacy bool) *sql.DB {
 		exec(t, db, "CREATE TEMPORARY TABLE "+table+" AS SELECT "+columns+" FROM "+table+" t LIMIT 0")
 		if legacy {
 			switch table {
+			case "official_draft_push":
+				exec(t, db, "ALTER TABLE official_draft_push DROP COLUMN platform_articles")
 			case "official_platform_draft":
 				exec(t, db, "ALTER TABLE official_platform_draft DROP COLUMN storage_cover_uploads")
 			case "official_draft_asset", "official_draft_media":

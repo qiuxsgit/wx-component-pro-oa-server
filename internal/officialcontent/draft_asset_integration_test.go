@@ -174,8 +174,8 @@ func TestPushStoresCoverSeparatelyAndReusesLegacyMedia(t *testing.T) {
 	if coverUploads != 0 || bodyUploads != 1 {
 		t.Fatalf("legacy reuse: cover=%d body=%d", coverUploads, bodyUploads)
 	}
-	draft.Articles[0].CoverAssetID = coverB
-	draft, err = s.UpdatePlatformDraft(ctx, scope, draft.ID, draft.Revision, draft.Articles)
+	cover, _ := json.Marshal(coverB)
+	draft, err = s.UpdatePlatformArticle(ctx, scope, draft.ID, draft.Articles[0].ID, draft.Articles[0].ArticleRevision, PlatformArticleInput{"cover_asset_id": cover})
 	if err != nil {
 		t.Fatal(err)
 	}

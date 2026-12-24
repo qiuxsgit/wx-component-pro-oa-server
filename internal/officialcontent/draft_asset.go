@@ -77,6 +77,9 @@ func (s *Service) DraftAssetURL(ctx context.Context, scope Scope, id int64, fetc
 func (s *Service) CoverFetchURLs(ctx context.Context, scope Scope, draft PlatformDraft) map[string]string {
 	urls := make(map[string]string)
 	for _, article := range draft.Articles {
+		if draft.SavedArticleID != "" && article.ID != draft.SavedArticleID {
+			continue
+		}
 		key := article.CoverAssetID
 		if key == "" || urls[key] != "" {
 			continue

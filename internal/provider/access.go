@@ -8,7 +8,23 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/authorizer"
 )
 
+// MCPGrant is the scoped identity used to recheck a token, never its bearer credential.
+type MCPGrant struct {
+	TenantID int64  `json:"tenant_id,string"`
+	UserID   int64  `json:"user_id,string"`
+	TokenID  int64  `json:"token_id,string"`
+	Version  int    `json:"version"`
+	AppID    string `json:"appid"`
+	Binding  string `json:"binding"`
+	Tool     string `json:"tool"`
+}
+
+func (g MCPGrant) Check(ctx context.Context, c *Client) error {
+	return c.call(ctx, "mcp-access", g, &struct{}{})
+}
+
 type Access struct {
+	MCP                      *MCPGrant
 	TenantID, UserID         int64
 	AppID, Actor, Binding    string
 	Permissions              []string
@@ -140,4 +156,15 @@ func (c *Client) SyncAccounts(ctx context.Context, after string) ([]SyncAccount,
 	var accounts []SyncAccount
 	err := c.call(ctx, "sync-accounts", map[string]string{"after": after}, &accounts)
 	return accounts, err
+}
+
+// ConfirmMCPPush consumes a user-bound approval request through the provider.
+func (a Access) ConfirmMCPPush(ctx context.Context, ticket string, draftID int64, revision string) error {
+	if a.Client == nil || a.Session == "" || a.UserID <= 0 || ticket == "" || revision == "" {
+		return ErrForbidden
+	}
+	return a.Client.Call(ctx, "mcp-confirm", map[string]string{
+		"tenant_id": strconv.FormatInt(a.TenantID, 10), "appid": a.AppID, "session": a.Session, "binding": a.Binding,
+		"ticket": ticket, "draft_id": strconv.FormatInt(draftID, 10), "revision": revision,
+	}, &struct{}{})
 }

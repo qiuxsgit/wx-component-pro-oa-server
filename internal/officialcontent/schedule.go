@@ -247,7 +247,7 @@ func (s *Service) StartPublication(ctx context.Context, scope Scope, in PublishI
 	j.tenantID, j.appID, j.revision = scope.TenantID, scope.AppID, d.Revision
 	j.MediaID, j.Articles, j.OperatorName = d.MediaID, d.Articles, access.Actor
 	j.Status, j.SubmittedAt = "pending", now
-	j.private.UserID, j.private.Binding = access.UserID, access.Binding
+	j.private.UserID, j.private.Binding, j.private.MCP = access.UserID, access.Binding, access.MCP
 	if err = s.Jobs.create(ctx, &j); err != nil {
 		return j, err
 	}

@@ -12,7 +12,7 @@
 
 ## 发布、粉丝、统计、生图与文件存储升级
 
-新库由初始化流水线使用 `sqls/init.sql`。现有 OA 库升级时，Jenkins 在集群中使用本次镜像和同一份 AEC 配置启动一次性 Job，按顺序执行 [publication.sql](sqls/publication.sql)、[fans.sql](sqls/fans.sql)、[analytics.sql](sqls/analytics.sql)、[image-link.sql](sqls/image-link.sql)、[file-storage.sql](sqls/file-storage.sql)。最后一份脚本在草稿资产、素材映射和封面回执所在表添加文件引用列，需 OA 数据库账号具备目标库的 CREATE 和 ALTER 权限。禁止本机直连环境库或手工执行 SQL。Job 失败即停止部署，已完成的 DDL 会保留，修正后可重跑流水线。服务商先提供 `/internal/oa/task-access` 与 `/internal/oa/sync-accounts`，OA 再启动定时任务。最后更新两个工作台。切换期间避免提交运营任务。首次启动后会对符合条件的已授权账号执行粉丝与统计同步，积压的定时任务会自动执行。
+新库由初始化流水线使用 `sqls/init.sql`。现有 OA 库升级时，Jenkins 在集群中使用本次镜像和同一份 AEC 配置启动一次性 Job，按顺序执行 [publication.sql](sqls/publication.sql)、[fans.sql](sqls/fans.sql)、[analytics.sql](sqls/analytics.sql)、[image-link.sql](sqls/image-link.sql)、[file-storage.sql](sqls/file-storage.sql)、[draft-push.sql](sqls/draft-push.sql)。最后一份脚本为推送记录补充平台稿快照。文件存储脚本在草稿资产、素材映射和封面回执所在表添加文件引用列，需 OA 数据库账号具备目标库的 CREATE 和 ALTER 权限。禁止本机直连环境库或手工执行 SQL。Job 失败即停止部署，已完成的 DDL 会保留，修正后可重跑流水线。服务商先提供 `/internal/oa/task-access` 与 `/internal/oa/sync-accounts`，OA 再启动定时任务。最后更新两个工作台。切换期间避免提交运营任务。首次启动后会对符合条件的已授权账号执行粉丝与统计同步，积压的定时任务会自动执行。
 
 所有者在微信工作台的团队角色权限中分别授予粉丝查看与管理、群发、图文删除及数据分析权限。已有公开发布权限不会自动获得群发权限。上线前需核对微信实际授权、API 群发保护及现有回调审计、网页授权身份和下游的取关数据清理边界。
 

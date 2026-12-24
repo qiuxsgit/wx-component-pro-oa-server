@@ -97,6 +97,7 @@ CREATE TABLE IF NOT EXISTS official_draft_push (
     started_at DATETIME(3) NOT NULL,
     articles JSON NOT NULL,
     baseline JSON NOT NULL,
+    platform_articles JSON DEFAULT NULL,
     PRIMARY KEY (id),
     KEY idx_push_draft (tenant_id, appid, draft_id, started_at, id),
     KEY idx_push_uncertain (appid, started_at, state)

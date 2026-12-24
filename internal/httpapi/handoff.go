@@ -88,6 +88,8 @@ func RegisterConsole(r *gin.Engine, p ConsoleProvider) *gin.RouterGroup {
 			switch c.Query("page") {
 			case "notifications":
 				origin += "/notifications"
+			case "tokens":
+				origin += "/settings/profile?tab=tokens"
 			case "profile":
 				origin += "/settings/profile"
 			case "logout":
@@ -141,6 +143,9 @@ func operationQuery(page, raw string) (string, bool) {
 			return "&" + q.Encode(), true
 		}
 	case "editor":
+		if len(q) == 3 && positiveID(q.Get("draft_id")) && positiveID(q.Get("mcp_revision")) && len(q.Get("mcp_push")) <= 128 && mediaIDPattern.MatchString(q.Get("mcp_push")) {
+			return "&" + q.Encode(), true
+		}
 		if len(q) == 1 && (positiveID(q.Get("draft_id")) || mediaIDPattern.MatchString(q.Get("media_id"))) {
 			return "&" + q.Encode(), true
 		}

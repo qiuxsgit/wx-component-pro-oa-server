@@ -170,7 +170,7 @@ func TestWorkspaceLinks(t *testing.T) {
 	p := &handoffPlatform{origins: Origins{Console: "https://console.example.com", OA: "https://oa.example.com"}}
 	r := New(func(context.Context) error { return nil })
 	RegisterConsole(r, p)
-	for page, path := range map[string]string{"profile": "settings/profile", "notifications": "notifications", "logout": "workbench?logout=1", "unknown": "authorizers/wx_a", "dispatch": "authorizers/wx_a/dispatch"} {
+	for page, path := range map[string]string{"tokens": "settings/profile?tab=tokens", "profile": "settings/profile", "notifications": "notifications", "logout": "workbench?logout=1", "unknown": "authorizers/wx_a", "dispatch": "authorizers/wx_a/dispatch"} {
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, httptest.NewRequest("GET", p.origins.OA+"/api/oa/v1/handoff/console?tid=42&appid=wx_a&page="+page, nil))
 		if w.Header().Get("Location") != p.origins.Console+"/tenants/42/"+path {
@@ -237,6 +237,14 @@ func TestOperationTargets(t *testing.T) {
 	} {
 		if _, ok := operationQuery(tc.page, tc.query); ok != tc.ok {
 			t.Errorf("wrong query result %q", tc.query)
+		}
+	}
+}
+
+func TestMCPPushHandoff(t *testing.T) {
+	for raw, want := range map[string]bool{"?draft_id=35&mcp_revision=2&mcp_push=abc123": true, "?draft_id=35&mcp_push=a": false, "?draft_id=35&mcp_push=a%2Fb&mcp_revision=1": false} {
+		if _, ok := operationQuery("editor", raw); ok != want {
+			t.Errorf("%s %v", raw, ok)
 		}
 	}
 }

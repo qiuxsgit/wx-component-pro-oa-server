@@ -65,7 +65,7 @@ func submitWechatFixture(t *testing.T, s *Service, scope Scope, draft PlatformDr
 func TestStalePushedVersionNeedsConfirmation(t *testing.T) {
 	s, scope, draft := platformPublishFixture(t, `{"publish_status":0}`)
 	draft.Articles[0].Title = "尚未推送"
-	if _, err := s.UpdatePlatformDraft(t.Context(), scope, draft.ID, draft.Revision, draft.Articles); err != nil {
+	if _, err := updateTestTitle(t.Context(), s, scope, draft, 0, draft.Articles[0].Title); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := submitWechatFixture(t, s, scope, draft); err == nil {
@@ -87,7 +87,7 @@ func TestPlatformDraftPublicationLocksOnVerifiedResult(t *testing.T) {
 	if locked.Articles[0].ArticleURL != "https://mp.weixin.qq.com/s/example" || locked.Articles[1].ArticleURL != "" {
 		t.Fatalf("public links did not match article order: %+v", locked.Articles)
 	}
-	if _, err := s.UpdatePlatformDraft(ctx, scope, draft.ID, draft.Revision, draft.Articles); !errors.Is(err, ErrDraftBusy) {
+	if _, err := updateTestTitle(ctx, s, scope, draft, 0, draft.Articles[0].Title); !errors.Is(err, ErrDraftBusy) {
 		t.Fatalf("published draft written: %v", err)
 	}
 	repeat, err := submitWechatFixture(t, s, scope, draft)

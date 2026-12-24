@@ -316,7 +316,7 @@ func (s *Service) DeleteDraft(ctx context.Context, scope Scope, id, version stri
 	saveCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer stop()
 	_, err = s.Jobs.db.ExecContext(saveCtx, `UPDATE official_platform_draft
-		SET wechat_media_id='',wechat_revision='',wechat_state='',pushed_version=0,pushed_at=NULL,
+		SET version=version+1,wechat_media_id='',wechat_revision='',wechat_state='',pushed_version=0,pushed_at=NULL,
 			push_error='',failed_article_id='',publish_job_id=0
 		WHERE tenant_id=? AND appid=? AND id=?`, scope.TenantID, scope.AppID, platformID)
 	return err

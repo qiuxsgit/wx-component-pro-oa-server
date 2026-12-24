@@ -1,9 +1,12 @@
 package officialcontent
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/testdb"
 )
@@ -51,16 +54,16 @@ func TestPlatformDraftScopeAndRevision(t *testing.T) {
 	if _, err := s.GetPlatformDraft(ctx, Scope{TenantID: scope.TenantID + 1, AppID: scope.AppID}, draft.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("foreign workspace read: %v", err)
 	}
-	same, err := s.UpdatePlatformDraft(ctx, scope, draft.ID, draft.Revision, draft.Articles)
+	same, err := updateTestTitle(ctx, s, scope, draft, 0, draft.Articles[0].Title)
 	if err != nil || same.Revision != draft.Revision {
 		t.Fatalf("same revision: %+v, %v", same, err)
 	}
 	draft.Articles[0].Title = "已改"
-	updated, err := s.UpdatePlatformDraft(ctx, scope, draft.ID, draft.Revision, draft.Articles)
+	updated, err := updateTestTitle(ctx, s, scope, draft, 0, draft.Articles[0].Title)
 	if err != nil || updated.Revision == draft.Revision {
 		t.Fatalf("updated: %+v, %v", updated, err)
 	}
-	if _, err := s.UpdatePlatformDraft(ctx, scope, draft.ID, draft.Revision, draft.Articles); !errors.Is(err, ErrRevision) {
+	if _, err := updateTestTitle(ctx, s, scope, draft, 0, draft.Articles[0].Title); !errors.Is(err, ErrRevision) {
 		t.Fatalf("stale revision: %v", err)
 	}
 }
@@ -123,5 +126,179 @@ func TestPlatformParagraphPreset(t *testing.T) {
 	}
 	if strings.Contains(out, "data-oa-") || !strings.Contains(out, "font-weight: 600") || !strings.Contains(out, "border-top: 3px") || !strings.Contains(out, "“</span><a") || !strings.Contains(out, "#123abc") {
 		t.Fatal(out)
+	}
+}
+
+func TestPlatformArticleEditsKeepIndependentVersions(t *testing.T) {
+	d := PlatformDraft{Revision: "12", Articles: []PlatformArticle{
+		{ID: "a", Title: "甲", CoverAssetID: "123"}, {ID: "b", Title: "乙", Digest: "旧", Content: "<section>不要重排</section>"}, {ID: "c", Title: "丙"},
+	}}
+	for i := range d.Articles {
+		d.Articles[i].ArticleRevision = d.Articles[i].revision()
+	}
+	a, b, c := d.Articles[0], d.Articles[1], d.Articles[2]
+	edit := platformEdit{articleID: b.ID, revision: b.ArticleRevision, patch: []byte(`{"title":"乙新","digest":""}`)}
+	if i, err := edit.apply(&d); err != nil || i != 1 || d.SavedArticleID != b.ID || d.Articles[0] != a || d.Articles[2] != c || d.Articles[1].Digest != "" || d.Articles[1].Content != b.Content || d.Articles[1].ArticleRevision == b.ArticleRevision {
+		t.Fatal(i, d, err)
+	}
+	d.Revision = "13"
+	changedB := d.Articles[1]
+	if _, err := edit.apply(&d); !errors.Is(err, ErrRevision) {
+		t.Fatal(err)
+	}
+	edit.articleID, edit.revision, edit.patch = a.ID, a.ArticleRevision, []byte(`{"title":"甲新"}`)
+	if i, err := edit.apply(&d); err != nil || i != 0 || d.Articles[0].Title != "甲新" || d.Articles[0].CoverAssetID != "123" || d.Articles[1] != changedB || d.Articles[2] != c {
+		t.Fatal(i, d, err)
+	}
+	edit.revision = d.Articles[0].ArticleRevision
+	if i, err := edit.apply(&d); err != nil || i != -1 {
+		t.Fatal("no-op", i, err)
+	}
+	d.Locked = true
+	if _, err := edit.apply(&d); !errors.Is(err, ErrDraftBusy) {
+		t.Fatal("lock", err)
+	}
+}
+
+func TestPlatformArticleStructure(t *testing.T) {
+	d := PlatformDraft{Revision: "2", Articles: []PlatformArticle{{ID: "b"}}}
+	add := platformEdit{revision: "1", beforeID: "b", add: &PlatformArticle{ID: "a"}}
+	if _, err := add.apply(&d); !errors.Is(err, ErrRevision) {
+		t.Fatal("stale", err)
+	}
+	add.revision = "2"
+	if i, err := add.apply(&d); err != nil || i != 0 || d.SavedArticleID != "a" || d.Articles[1].ID != "b" {
+		t.Fatal(i, d, err)
+	}
+	remove := platformEdit{revision: "2", articleID: "a"}
+	if i, err := remove.apply(&d); err != nil || i != 0 || len(d.Articles) != 1 || d.Articles[0].ID != "b" {
+		t.Fatal(i, d, err)
+	}
+	if _, err := remove.apply(&d); !errors.Is(err, ErrNotFound) {
+		t.Fatal("deleted", err)
+	}
+	remove.articleID = "b"
+	if _, err := remove.apply(&d); err == nil {
+		t.Fatal("removed last article")
+	}
+	add.beforeID = "missing"
+	if _, err := add.apply(&d); !errors.Is(err, ErrNotFound) {
+		t.Fatal("insert before missing", err)
+	}
+	d.Articles = make([]PlatformArticle, 8)
+	add.beforeID = ""
+	if _, err := add.apply(&d); err == nil {
+		t.Fatal("accepted ninth article")
+	}
+}
+
+func TestPlatformArticleDiffUsesStableIDs(t *testing.T) {
+	d := PlatformDraft{Revision: "3", Articles: []PlatformArticle{{ID: "a", Title: "新"}, {ID: "b"}, {ID: "c", Title: "旧"}}}
+	if got := d.changes(nil); got.Articles[0].Status != "added" {
+		t.Fatal(got)
+	}
+	d.PushedRevision = "2"
+	if got := d.changes(nil); got.Articles[0].Status != "unknown" {
+		t.Fatal(got)
+	}
+	got := d.changes([]PlatformArticle{{ID: "a", Title: "旧"}, {ID: "b", ArticleURL: "dynamic"}, {ID: "d", Title: "旧"}})
+	if len(got.Articles) != 4 || got.Revision != "3" || got.Articles[0].Status != "changed" || got.Articles[1].Status != "unchanged" || got.Articles[2].Status != "added" || got.Articles[3].Status != "removed" || got.Articles[3].ID != "d" {
+		t.Fatal(got)
+	}
+	if changes := got.Articles[0].Changes; len(changes) != 1 || changes[0].Field != "title" || changes[0].Before != "旧" || changes[0].After != "新" {
+		t.Fatal(changes)
+	}
+}
+
+func TestPlatformArticleSavesAndPushStart(t *testing.T) {
+	s, scope := platformDraftFixture(t)
+	ctx := t.Context()
+	d, err := s.CreatePlatformArticle(ctx, scope, PlatformArticleInput{})
+	if err != nil || d.SavedArticleID == "" {
+		t.Fatal(d, err)
+	}
+	a := d.Articles[0]
+	d, err = s.AddPlatformArticle(ctx, scope, d.ID, d.Revision, "", PlatformArticleInput{})
+	if err != nil || d.Articles[0] != a || len(d.Articles) != 2 {
+		t.Fatal(d, err)
+	}
+	b := d.Articles[1]
+	update := func(article PlatformArticle) (PlatformDraft, error) {
+		return s.UpdatePlatformArticle(ctx, scope, d.ID, article.ID, article.ArticleRevision, PlatformArticleInput{"title": []byte(`"改"`)})
+	}
+	updated, err := update(b)
+	if err != nil || updated.Articles[0] != a {
+		t.Fatal(updated, err)
+	}
+	if _, err := update(b); !errors.Is(err, ErrRevision) {
+		t.Fatal(err)
+	}
+	updated, err = update(a)
+	if err != nil || updated.Articles[0].Title != "改" || updated.Articles[1].Title != "改" {
+		t.Fatal(updated, err)
+	}
+	if err := s.Jobs.startPush(ctx, scope, d.ID, &pushAttempt{Version: d.version, State: "pushing", StartedAt: time.Now()}); !errors.Is(err, ErrRevision) {
+		t.Fatal("stale push", err)
+	}
+	d, err = s.RemovePlatformArticle(ctx, scope, d.ID, b.ID, updated.Revision)
+	if err != nil || len(d.Articles) != 1 || d.Articles[0] != updated.Articles[0] {
+		t.Fatal(d, err)
+	}
+	if _, err := update(b); !errors.Is(err, ErrNotFound) {
+		t.Fatal(err)
+	}
+}
+
+func updateTestTitle(ctx context.Context, s *Service, scope Scope, draft PlatformDraft, index int, title string) (PlatformDraft, error) {
+	a := draft.Articles[index]
+	text, _ := json.Marshal(title)
+	return s.UpdatePlatformArticle(ctx, scope, draft.ID, a.ID, a.ArticleRevision, PlatformArticleInput{"title": text})
+}
+
+func TestPlatformDraftTitleSearchPaginatesMatchesOnly(t *testing.T) {
+	s, scope := platformDraftFixture(t)
+	ctx := t.Context()
+	d, err := s.CreatePlatformDraft(ctx, scope, []PlatformArticle{{Title: "头条"}, {Title: "进度 50%_已确认"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.CreatePlatformDraft(ctx, scope, []PlatformArticle{{Title: "进度 501", Content: "进度 50%_已确认"}}); err != nil {
+		t.Fatal(err)
+	}
+	list, total, err := s.ListPlatformDrafts(ctx, scope, 0, 1, " 50%_ ")
+	if err != nil || total != 1 || len(list) != 1 || list[0].ID != d.ID {
+		t.Fatal(list, total, err)
+	}
+	list, total, err = s.ListPlatformDrafts(ctx, scope, 1, 1, "进度")
+	if err != nil || total != 2 || len(list) != 1 {
+		t.Fatal(list, total, err)
+	}
+}
+
+func TestPlatformArticlePatchValidatesOnlySubmittedFields(t *testing.T) {
+	s := new(Service)
+	a := PlatformArticle{ID: "a", Title: "旧", CoverAssetID: "8", NeedOpenComment: 1}
+	a.ArticleRevision = a.revision()
+	d := PlatformDraft{Articles: []PlatformArticle{a}}
+	input := PlatformArticleInput{"content": []byte(`"<p onclick='bad'>新正文</p>"`), "need_open_comment": []byte("0")}
+	patch, err := s.prepareArticlePatch(t.Context(), Scope{}, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit := platformEdit{articleID: a.ID, revision: a.ArticleRevision, patch: patch}
+	if _, err = edit.apply(&d); err != nil {
+		t.Fatal(err)
+	}
+	got := d.Articles[0]
+	if got.Content != "<p>新正文</p>" || got.NeedOpenComment != 0 || got.CoverAssetID != "8" || got.Title != "旧" {
+		t.Fatal(got)
+	}
+	for _, bad := range []PlatformArticleInput{
+		{"locked": []byte("true")}, {"article_revision": []byte(`"x"`)}, {"articles": []byte("[]")},
+		{"title": []byte("null")}, {"only_fans_can_comment": []byte("2")}, {"cover_asset_id": []byte(`"-5"`)},
+	} {
+		if _, err = s.prepareArticlePatch(t.Context(), Scope{}, bad); err == nil {
+			t.Fatalf("accepted %+v", bad)
+		}
 	}
 }

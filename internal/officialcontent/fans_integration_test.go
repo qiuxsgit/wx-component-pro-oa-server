@@ -84,6 +84,15 @@ func TestFanLifecycle(t *testing.T) {
 	if err := svc.SyncFans(ctx, scope); err != nil {
 		t.Fatal(err)
 	}
+	summary, err := svc.FanSummary(ctx, scope)
+	if err != nil || summary.Active != 101 {
+		t.Fatal(summary, err)
+	}
+	other := access
+	other.Binding = "different"
+	if summary, err = svc.FanSummary(provider.WithAccess(ctx, other), scope); err != nil || summary.Active != 0 || summary.Added != 0 || summary.Lost != 0 {
+		t.Fatal("foreign summary", summary, err)
+	}
 	logs, err := svc.FanLogs(ctx, scope)
 	if err != nil || len(logs) != 1 || logs[0].Kind != "scheduled" {
 		t.Errorf("expected one completed sync: %v %v", logs, err)

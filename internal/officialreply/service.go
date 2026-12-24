@@ -43,6 +43,7 @@ func (c Config) Match(kind, value string) int {
 }
 
 type Handler struct {
+	Save func(context.Context, int64, string, string, Config) (Config, error)
 	Load func(context.Context, int64, string, string) (Config, error)
 }
 

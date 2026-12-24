@@ -180,3 +180,33 @@ func TestWeChatIPDenied(t *testing.T) {
 		}
 	}
 }
+
+func TestSingleArticleRoutesRequireManagementAndRejectGroupWrites(t *testing.T) {
+	p := &officialProfileProbe{profile: authorizer.Profile{AppID: "wxtest", AccountType: 1, AuthStatus: authorizer.AuthStatusAuthorized}}
+	router := New(Deps{OfficialContent: officialcontent.New(officialcontent.Deps{Profiles: p})})
+	const root = "/tenants/1/authorizers/wxtest/content/platform-drafts"
+	a := provider.Access{TenantID: 1, AppID: "wxtest", Binding: "1", UserID: 2}
+	for _, tc := range []struct{ method, path string }{{"POST", "/3/articles"}, {"PATCH", "/3/articles/x"}, {"DELETE", "/3/articles/x"}} {
+		if got := request(t, router, a, tc.method, root+tc.path, "{}", true); got.Code != 403 {
+			t.Fatal(tc, got)
+		}
+	}
+	a.Permissions = []string{permContentManage}
+	if got := request(t, router, a, "POST", root+"/3/push", `{"revision":"1","mcp_push":"unverified"}`, true); got.Code != 403 {
+		t.Fatal(got)
+	}
+	for _, tc := range []struct{ method, path, body string }{
+		{"POST", "", "{}"},
+		{"POST", "", `{"article":{},"articles":[]}`},
+		{"POST", "/3/articles", `{"article":{"id":"other"},"revision":"1"}`},
+		{"PATCH", "/3", `{"articles":{}}`},
+		{"PATCH", "/3/articles/x", `{"article_revision":"a","article":{"title":"ok"},"articles":[]}`},
+		{"PATCH", "/3/articles/x", `{"article_revision":"a","article":{"id":"y"}}`},
+		{"PATCH", "/3/articles/x", `{"article_revision":"a","article":{}} {"articles":[]}`},
+		{"DELETE", "/3/articles/x?revision=1", `{"articles":[]}`},
+	} {
+		if got := request(t, router, a, tc.method, root+tc.path, tc.body, true); got.Code != 400 {
+			t.Fatal(tc, got)
+		}
+	}
+}

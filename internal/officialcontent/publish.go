@@ -82,13 +82,22 @@ func (s *Service) ListPublishJobs(ctx context.Context, scope Scope, offset, coun
 	return jobs, total, nil
 }
 
-func (s *Service) GetPublishJob(ctx context.Context, scope Scope, id int64) (PublishJob, error) {
+// ReadPublishJob checks visibility without writing a timeout transition.
+func (s *Service) ReadPublishJob(ctx context.Context, scope Scope, id int64) (PublishJob, error) {
 	job, err := s.Jobs.get(ctx, scope, id)
 	if err != nil {
 		return job, err
 	}
 	if !job.visible(ctx, scope) {
 		return PublishJob{}, ErrNotFound
+	}
+	return job, nil
+}
+
+func (s *Service) GetPublishJob(ctx context.Context, scope Scope, id int64) (PublishJob, error) {
+	job, err := s.ReadPublishJob(ctx, scope, id)
+	if err != nil {
+		return job, err
 	}
 	return s.ageJob(ctx, job)
 }

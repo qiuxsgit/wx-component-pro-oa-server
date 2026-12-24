@@ -10,6 +10,13 @@ import (
 func TestUpgradeScope(t *testing.T) {
 	var order []string
 	err := runScripts("../../sqls", func(script string) error {
+		if strings.Contains(script, "platform_articles") {
+			if !strings.Contains(script, "information_schema.columns") || !strings.Contains(script, "ALTER TABLE official_draft_push ADD COLUMN platform_articles JSON DEFAULT NULL") {
+				t.Fatal("push snapshots must preserve old pushes and support repeat deployment")
+			}
+			order = append(order, "draft-push")
+			return nil
+		}
 		if strings.Contains(script, "storage_cover_uploads") {
 			if !strings.Contains(script, "information_schema") || !strings.Contains(script, "uk_storage_media") {
 				t.Fatal("storage upgrade must be repeatable and index new references")
@@ -28,7 +35,7 @@ func TestUpgradeScope(t *testing.T) {
 		}
 		return nil
 	})
-	want := []string{"official_mass_settings", "official_mass_batch", "official_fan", "official_fan_tag", "official_fan_log", "official_analytics_day", "official_image_link", "file-storage"}
+	want := []string{"official_mass_settings", "official_mass_batch", "official_fan", "official_fan_tag", "official_fan_log", "official_analytics_day", "official_image_link", "file-storage", "draft-push"}
 	if err != nil || !reflect.DeepEqual(order, want) {
 		t.Fatal(order, err)
 	}

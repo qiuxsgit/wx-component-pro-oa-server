@@ -9,6 +9,8 @@ require (
 	golang.org/x/net v0.51.0
 )
 
+require github.com/yuin/goldmark v1.8.5
+
 require (
 	filippo.io/edwards25519 v1.2.0 // indirect
 	gitee.com/qiuxsgit/wx-component-pro-common v0.0.0-20261218080437-c90caeeb6139

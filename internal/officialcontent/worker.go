@@ -71,6 +71,11 @@ func (s *Service) runOne(ctx context.Context, access checkCreator, j PublishJob)
 	}
 	ctx = provider.WithAccess(ctx, a)
 	scope := Scope{TenantID: j.tenantID, AppID: j.appID, Recheck: func(ctx context.Context) error {
+		if j.private.MCP != nil {
+			if err := j.private.MCP.Check(ctx, a.Client); err != nil {
+				return err
+			}
+		}
 		if j.private.Audience.list() {
 			if err := a.Check(ctx, "oa.fans.view"); err != nil {
 				return err

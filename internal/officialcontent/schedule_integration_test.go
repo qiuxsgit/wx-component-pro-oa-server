@@ -16,7 +16,7 @@ func TestScheduleEditsAndLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.Articles[0].Title = "较新的草稿"
-	updated, err := s.UpdatePlatformDraft(ctx, scope, d.ID, d.Revision, d.Articles)
+	updated, err := updateTestTitle(ctx, s, scope, d, 0, d.Articles[0].Title)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +38,7 @@ func TestScheduleEditsAndLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	updated.Articles[0].Title = "又一版"
-	updated, err = s.UpdatePlatformDraft(ctx, scope, d.ID, updated.Revision, updated.Articles)
+	updated, err = updateTestTitle(ctx, s, scope, updated, 0, updated.Articles[0].Title)
 	if err != nil {
 		t.Fatal(err)
 	}

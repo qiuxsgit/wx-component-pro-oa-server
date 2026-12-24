@@ -54,7 +54,8 @@ type Counts struct {
 
 // Only the persistence envelope includes operator identity and pending recipients.
 type taskData struct {
-	Sending   []string `json:",omitempty"`
+	MCP       *provider.MCPGrant `json:",omitempty"`
+	Sending   []string           `json:",omitempty"`
 	Binding   string
 	UserID    int64
 	Audience  Audience
@@ -95,6 +96,8 @@ func (j PublishJob) permits(ctx context.Context) bool {
 	return (j.private.Binding == "" || j.private.Binding == a.Binding) && slices.Contains(a.Permissions, j.permission()) &&
 		(!j.private.Audience.list() || slices.Contains(a.Permissions, "oa.fans.view"))
 }
+
+func (j PublishJob) RequiresFanAccess() bool { return j.private.Audience.list() }
 
 func (a Audience) list() bool { return a.Kind == "filter" || a.Kind == "openids" }
 func splitMass(n int) []Batch {

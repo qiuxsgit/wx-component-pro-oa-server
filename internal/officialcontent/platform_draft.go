@@ -8,10 +8,12 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
 type PlatformArticle struct {
+	ArticleRevision    string `json:"article_revision,omitempty"`
 	ID                 string `json:"id,omitempty"`
 	Title              string `json:"title,omitempty"`
 	Author             string `json:"author,omitempty"`
@@ -28,6 +30,7 @@ type PlatformArticle struct {
 }
 
 type PlatformDraft struct {
+	SavedArticleID  string            `json:"saved_article_id,omitempty"`
 	ID              int64             `json:"id,string"`
 	Revision        string            `json:"revision"`
 	Articles        []PlatformArticle `json:"articles"`
@@ -75,7 +78,13 @@ func scanPlatformDraft(row jobScanner) (PlatformDraft, error) {
 	if pushed.Valid {
 		draft.LastPushedAt = pushed.Time.Unix()
 	}
-	return draft, json.Unmarshal(raw, &draft.Articles)
+	if err := json.Unmarshal(raw, &draft.Articles); err != nil {
+		return draft, err
+	}
+	for i := range draft.Articles {
+		draft.Articles[i].ArticleRevision = draft.Articles[i].revision()
+	}
+	return draft, nil
 }
 
 func (r *Repository) platformDraft(ctx context.Context, scope Scope, id int64) (PlatformDraft, error) {
@@ -83,8 +92,13 @@ func (r *Repository) platformDraft(ctx context.Context, scope Scope, id int64) (
 		" FROM official_platform_draft WHERE tenant_id=? AND appid=? AND id=?", scope.TenantID, scope.AppID, id))
 }
 
+// ReadPlatformDraft returns the stored version without reconciling expired push attempts.
+func (s *Service) ReadPlatformDraft(ctx context.Context, scope Scope, id int64) (PlatformDraft, error) {
+	return s.Jobs.platformDraft(ctx, scope, id)
+}
+
 func (s *Service) GetPlatformDraft(ctx context.Context, scope Scope, id int64) (PlatformDraft, error) {
-	draft, err := s.Jobs.platformDraft(ctx, scope, id)
+	draft, err := s.ReadPlatformDraft(ctx, scope, id)
 	if err != nil {
 		return draft, err
 	}
@@ -120,14 +134,20 @@ func (s *Service) GetPlatformDraft(ctx context.Context, scope Scope, id int64) (
 	return draft, nil
 }
 
-func (s *Service) ListPlatformDrafts(ctx context.Context, scope Scope, offset, limit int) ([]PlatformDraft, int, error) {
-	const predicate = " FROM official_platform_draft WHERE tenant_id=? AND appid=?"
+func (s *Service) ListPlatformDrafts(ctx context.Context, scope Scope, offset, limit int, query ...string) ([]PlatformDraft, int, error) {
+	predicate := " FROM official_platform_draft WHERE tenant_id=? AND appid=?"
+	args := []any{scope.TenantID, scope.AppID}
+	if len(query) > 0 && strings.TrimSpace(query[0]) != "" {
+		predicate += ` AND EXISTS (SELECT 1 FROM JSON_TABLE(articles, '$[*]'
+			COLUMNS(title VARCHAR(1024) PATH '$.title')) AS a WHERE LOCATE(?,a.title)>0)`
+		args = append(args, strings.TrimSpace(query[0]))
+	}
 	var total int
-	if err := s.Jobs.db.QueryRowContext(ctx, "SELECT COUNT(*)"+predicate, scope.TenantID, scope.AppID).Scan(&total); err != nil {
+	if err := s.Jobs.db.QueryRowContext(ctx, "SELECT COUNT(*)"+predicate, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	rows, err := s.Jobs.db.QueryContext(ctx, "SELECT "+platformDraftColumns+predicate+
-		" ORDER BY updated_at DESC,id DESC LIMIT ? OFFSET ?", scope.TenantID, scope.AppID, limit, offset)
+		" ORDER BY updated_at DESC,id DESC LIMIT ? OFFSET ?", append(args, limit, offset)...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -146,62 +166,54 @@ func (s *Service) ListPlatformDrafts(ctx context.Context, scope Scope, offset, l
 	return items, total, rows.Err()
 }
 
-func (s *Service) preparePlatformArticles(ctx context.Context, scope Scope, articles, previous []PlatformArticle) ([]PlatformArticle, error) {
-	if len(articles) < 1 || len(articles) > 8 {
-		return nil, InputError("每组草稿可保存 1 至 8 篇文章")
+func (s *Service) preparePlatformArticle(ctx context.Context, scope Scope, article *PlatformArticle, assets map[int64]bool) error {
+	if article.ArticleType != "" && article.ArticleType != "news" {
+		return InputError("平台草稿仅支持普通图文，请在微信草稿箱查看其他类型")
 	}
-	allowed := make(map[string]bool, len(previous))
-	for _, article := range previous {
-		allowed[article.ID] = true
+	if len(article.Content) > 1<<20 || len(article.Title) > 1024 || len(article.Author) > 256 ||
+		len(article.Digest) > 8192 || len(article.ContentSourceURL) > 4096 || len(article.ImageHint) > 2400 {
+		return InputError("图文内容超出平台草稿长度限制")
 	}
-	assets := make(map[int64]bool)
-	result := slices.Clone(articles)
-	for i := range result {
-		article := &result[i]
-		if article.ID == "" || previous == nil {
-			article.ID = rand.Text()
-		} else if !allowed[article.ID] {
-			return nil, InputError("文章不属于当前草稿，或已重复提交")
-		} else {
-			delete(allowed, article.ID)
-		}
-		article.ArticleURL = ""
-		if article.ArticleType != "" && article.ArticleType != "news" {
-			return nil, InputError("平台草稿仅支持普通图文，请在微信草稿箱查看其他类型")
-		}
-		if len(article.Content) > 1<<20 || len(article.Title) > 1024 || len(article.Author) > 256 ||
-			len(article.Digest) > 8192 || len(article.ContentSourceURL) > 4096 || len(article.ImageHint) > 2400 {
-			return nil, InputError("图文内容超出平台草稿长度限制")
-		}
+	var ids []int64
+	if article.Content != "" {
 		if err := validateCards(article.Content, true); err != nil {
-			return nil, err
+			return err
 		}
 		article.Content = sanitizePlatformContent(article.Content)
-		ids := platformContentAssetIDs(article.Content)
-		if article.CoverAssetID != "" {
-			id, err := strconv.ParseInt(article.CoverAssetID, 10, 64)
-			if err != nil || id <= 0 {
-				return nil, InputError("请选择有效的封面图片")
-			}
-			ids = append(ids, id)
-			article.ThumbMediaID = ""
+		ids = platformContentAssetIDs(article.Content)
+	}
+	if article.CoverAssetID != "" {
+		id, err := strconv.ParseInt(article.CoverAssetID, 10, 64)
+		if err != nil || id <= 0 {
+			return InputError("请选择有效的封面图片")
 		}
-		for _, id := range ids {
-			if !assets[id] {
-				if _, err := s.DraftAsset(ctx, scope, id); err != nil {
-					return nil, err
-				}
-				assets[id] = true
+		ids = append(ids, id)
+		article.ThumbMediaID = ""
+	}
+	for _, id := range ids {
+		if !assets[id] {
+			if _, err := s.DraftAsset(ctx, scope, id); err != nil {
+				return err
 			}
+			assets[id] = true
 		}
 	}
-	return result, nil
+	return nil
 }
 
 func (s *Service) CreatePlatformDraft(ctx context.Context, scope Scope, articles []PlatformArticle) (PlatformDraft, error) {
-	articles, err := s.preparePlatformArticles(ctx, scope, articles, nil)
-	if err != nil {
-		return PlatformDraft{}, err
+	if len(articles) < 1 || len(articles) > 8 {
+		return PlatformDraft{}, InputError("每组草稿可保存 1 至 8 篇文章")
+	}
+	articles = slices.Clone(articles)
+	assets := make(map[int64]bool)
+	for i := range articles {
+		article := &articles[i]
+		article.ID = rand.Text()
+		article.ArticleRevision, article.ArticleURL = "", ""
+		if err := s.preparePlatformArticle(ctx, scope, article, assets); err != nil {
+			return PlatformDraft{}, err
+		}
 	}
 	raw, err := json.Marshal(articles)
 	if err != nil {
@@ -216,44 +228,6 @@ func (s *Service) CreatePlatformDraft(ctx context.Context, scope Scope, articles
 	})
 	if err != nil {
 		return PlatformDraft{}, err
-	}
-	return s.GetPlatformDraft(ctx, scope, id)
-}
-
-func (s *Service) UpdatePlatformDraft(ctx context.Context, scope Scope, id int64, version string, articles []PlatformArticle) (PlatformDraft, error) {
-	before, err := s.GetPlatformDraft(ctx, scope, id)
-	if err != nil {
-		return before, err
-	}
-	if before.Locked {
-		return before, ErrDraftBusy
-	}
-	if before.Revision != version {
-		return before, ErrRevision
-	}
-	articles, err = s.preparePlatformArticles(ctx, scope, articles, before.Articles)
-	if err != nil {
-		return before, err
-	}
-	if slices.Equal(articles, before.Articles) {
-		return before, nil
-	}
-	raw, err := json.Marshal(articles)
-	if err != nil {
-		return before, err
-	}
-	result, err := s.Jobs.db.ExecContext(ctx, `UPDATE official_platform_draft SET articles=?, version=version+1, updated_at=CURRENT_TIMESTAMP(3)
-		WHERE tenant_id=? AND appid=? AND id=? AND version=? AND locked=0`,
-		raw, scope.TenantID, scope.AppID, id, before.version)
-	if err != nil {
-		return before, err
-	}
-	n, err := result.RowsAffected()
-	if err != nil {
-		return before, err
-	}
-	if n != 1 {
-		return before, ErrRevision
 	}
 	return s.GetPlatformDraft(ctx, scope, id)
 }

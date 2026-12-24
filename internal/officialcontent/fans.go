@@ -376,9 +376,8 @@ func (s *Service) Fans(ctx context.Context, scope Scope, q FanFilter) (FanPage, 
 		add(f)
 	}
 	page.Scenes = sortedFanScenes(scenes)
-	start := (time.Now().Unix()+8*3600)/86400*86400 - 8*3600
 	args := fanArgs(ctx, scope)
-	err = db.QueryRowContext(ctx, "SELECT COUNT(IF(kind='subscribe',1,NULL)),COUNT(IF(kind='unsubscribe',1,NULL)) FROM official_fan_log WHERE "+fanWhere+" AND happened>=?", append(args, start)...).Scan(&page.Added, &page.Lost)
+	page.Added, page.Lost, err = s.fanChanges(ctx, scope)
 	if err != nil {
 		return page, err
 	}
@@ -398,4 +397,30 @@ func (s *Service) Fans(ctx context.Context, scope Scope, q FanFilter) (FanPage, 
 		err = rows.Err()
 	}
 	return page, err
+}
+
+type FanSummary struct {
+	Active int `json:"active"`
+	Added  int `json:"added_today"`
+	Lost   int `json:"lost_today"`
+}
+
+// FanSummary aggregates at the database without reading subscriber identities.
+func (s *Service) FanSummary(ctx context.Context, scope Scope) (FanSummary, error) {
+	var out FanSummary
+	active, err := s.FanEstimate(ctx, scope, Audience{Kind: "all"})
+	if err != nil {
+		return out, err
+	}
+	out.Active = active
+	out.Added, out.Lost, err = s.fanChanges(ctx, scope)
+	return out, err
+}
+
+func (s *Service) fanChanges(ctx context.Context, scope Scope) (int, int, error) {
+	var added, lost int
+	start := (time.Now().Unix()+8*3600)/86400*86400 - 8*3600
+	args := fanArgs(ctx, scope)
+	err := s.Jobs.db.QueryRowContext(ctx, "SELECT COUNT(IF(kind='subscribe',1,NULL)),COUNT(IF(kind='unsubscribe',1,NULL)) FROM official_fan_log WHERE "+fanWhere+" AND happened>=?", append(args, start)...).Scan(&added, &lost)
+	return added, lost, err
 }

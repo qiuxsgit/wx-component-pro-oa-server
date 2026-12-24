@@ -131,7 +131,7 @@ func TestPushSucceedsWhenWechatReadbackFails(t *testing.T) {
 	for i := range 2 {
 		if i == 1 {
 			d.Articles[0].Title = "新标题"
-			d, err = s.UpdatePlatformDraft(ctx, scope, d.ID, d.Revision, d.Articles)
+			d, err = updateTestTitle(ctx, s, scope, d, 0, d.Articles[0].Title)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -213,16 +213,19 @@ func TestPushRecoversPartialWechatUpdate(t *testing.T) {
 		t.Fatalf("first push %+v, %v", d, err)
 	}
 	for i := range d.Articles {
-		d.Articles[i].Title += "更新"
-	}
-	d, err = s.UpdatePlatformDraft(ctx, scope, d.ID, d.Revision, d.Articles)
-	if err != nil {
-		t.Fatal(err)
+		d, err = updateTestTitle(ctx, s, scope, d, i, d.Articles[i].Title+"更新")
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	failSecond = true
 	partial, err := s.PushPlatformDraft(ctx, scope, d.ID, d.Revision)
 	if err != nil || partial.WechatState != "partial" || partial.PushedRevision == partial.Revision {
 		t.Fatalf("partial %+v, %v", partial, err)
+	}
+	changes, err := s.PlatformDraftChanges(ctx, scope, d.ID, d.Revision)
+	if err != nil || changes.Articles[0].Status != "changed" || changes.Articles[1].Status != "changed" {
+		t.Fatal("partial push replaced baseline", changes, err)
 	}
 	failSecond = false
 	final, err := s.PushPlatformDraft(ctx, scope, d.ID, d.Revision)
@@ -259,10 +262,8 @@ func TestPushRevisionIsStableDuringSave(t *testing.T) {
 			var body struct{ Articles []wxopen.OfficialArticle }
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			sent = body.Articles
-			changed := append([]PlatformArticle(nil), draft.Articles...)
-			changed[0].Title = "推送时另存的版本"
 			var err error
-			latest, err = s.UpdatePlatformDraft(r.Context(), scope, draft.ID, draft.Revision, changed)
+			latest, err = updateTestTitle(r.Context(), s, scope, draft, 0, "推送时另存的版本")
 			if err != nil {
 				t.Error(err)
 			}
@@ -284,6 +285,10 @@ func TestPushRevisionIsStableDuringSave(t *testing.T) {
 	if err != nil || result.PushedRevision != draft.Revision || result.Revision != latest.Revision ||
 		result.Articles[0].Title != "推送时另存的版本" {
 		t.Fatalf("concurrent save: %+v, %v (draft %s)", result, err, strconv.FormatInt(draft.ID, 10))
+	}
+	changes, err := s.PlatformDraftChanges(t.Context(), scope, draft.ID, result.Revision)
+	if err != nil || changes.Articles[0].Status != "changed" || changes.Articles[0].Changes[0].Before != draft.Articles[0].Title {
+		t.Fatal("wrong snapshot", changes, err)
 	}
 }
 
@@ -316,6 +321,10 @@ func TestPushClearsStaleInFlightStateOnRead(t *testing.T) {
 	attempt := pushAttempt{Version: d.version, State: "pushing", StartedAt: time.Now().Add(-time.Minute)}
 	if err := s.Jobs.startPush(ctx, scope, d.ID, &attempt); err != nil {
 		t.Fatal(err)
+	}
+	snapshot, err := s.ReadPlatformDraft(ctx, scope, d.ID)
+	if err != nil || snapshot.WechatState != "pushing" {
+		t.Fatal("read changed stale push", snapshot, err)
 	}
 	d, err = s.GetPlatformDraft(ctx, scope, d.ID)
 	if err != nil || d.WechatState != "unknown" {
@@ -433,7 +442,7 @@ func TestLegacyPublishFlagsUnresolvedPushMatch(t *testing.T) {
 func TestPushDoesNotCreateAnotherDraftWhenArticleCountChanges(t *testing.T) {
 	s, scope, draft := platformPublishFixture(t, "")
 	ctx := t.Context()
-	edited, err := s.UpdatePlatformDraft(ctx, scope, draft.ID, draft.Revision, draft.Articles[:1])
+	edited, err := s.RemovePlatformArticle(ctx, scope, draft.ID, draft.Articles[1].ID, draft.Revision)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -515,7 +524,10 @@ func TestDeleteLinkedWechatDraft(t *testing.T) {
 		!reflect.DeepEqual(current.Articles, draft.Articles) || !reflect.DeepEqual(deleted, []string{old, id}) {
 		t.Fatalf("current delete: %+v, %v, deletes %v", current, err, deleted)
 	}
-	replacement, err := s.PushPlatformDraft(ctx, scope, draft.ID, draft.Revision)
+	if _, err := s.PushPlatformDraft(ctx, scope, draft.ID, draft.Revision); !errors.Is(err, ErrRevision) {
+		t.Fatalf("old update confirmation allowed new draft creation: %v", err)
+	}
+	replacement, err := s.PushPlatformDraft(ctx, scope, draft.ID, current.Revision)
 	if err != nil || replacement.WechatMediaID != "replacement" || replacement.WechatState != "pushed" {
 		t.Fatalf("repush: %+v, %v", replacement, err)
 	}

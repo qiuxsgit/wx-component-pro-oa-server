@@ -53,14 +53,23 @@ func (r *Repository) startPush(ctx context.Context, scope Scope, id int64, attem
 		}
 		defer tx.Rollback() //nolint:errcheck // No-op after commit.
 		attempt.ID = next
-		_, err = tx.ExecContext(ctx, `INSERT INTO official_draft_push (id,tenant_id,appid,draft_id,draft_version,media_id,state,started_at,articles,baseline)
-			VALUES (?,?,?,?,?,?,?,?,?,?)`, next, scope.TenantID, scope.AppID, id, attempt.Version, attempt.MediaID, attempt.State,
-			attempt.StartedAt, articles, baseline)
+		// Image preparation can take seconds. Recheck the confirmed version and
+		// lock atomically before sending anything to the WeChat draft box.
+		result, err := tx.ExecContext(ctx, `UPDATE official_platform_draft SET wechat_state='pushing', push_error='', failed_article_id=''
+			WHERE tenant_id=? AND appid=? AND id=? AND version=? AND locked=0
+			AND wechat_state NOT IN ('publishing','publish_unknown','pushing','unknown')`, scope.TenantID, scope.AppID, id, attempt.Version)
 		if err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE official_platform_draft SET wechat_state='pushing', push_error='', failed_article_id=''
-			WHERE tenant_id=? AND appid=? AND id=?`, scope.TenantID, scope.AppID, id)
+		if n, err := result.RowsAffected(); err != nil {
+			return err
+		} else if n != 1 {
+			return ErrRevision
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO official_draft_push (id,tenant_id,appid,draft_id,draft_version,media_id,state,started_at,articles,baseline,platform_articles)
+			SELECT ?,tenant_id,appid,id,version,?,?,?,?,?,articles FROM official_platform_draft
+			WHERE tenant_id=? AND appid=? AND id=?`, next, attempt.MediaID, attempt.State,
+			attempt.StartedAt, articles, baseline, scope.TenantID, scope.AppID, id)
 		if err != nil {
 			return err
 		}

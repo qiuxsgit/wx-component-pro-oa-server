@@ -11,13 +11,14 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/callback"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/officialcontent"
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/officialmenu"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/officialreply"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/provider"
 	"github.com/gin-gonic/gin"
 )
 
 // RegisterInternal receives only signed, non-replayed provider requests on internal routes.
-func RegisterInternal(r *gin.Engine, key, secret string, mc cache.Cache, content *officialcontent.Service, replies officialreply.Handler, client *provider.Client) {
+func RegisterInternal(r *gin.Engine, key, secret string, mc cache.Cache, content *officialcontent.Service, replies officialreply.Handler, client *provider.Client, menu ...*officialmenu.Service) {
 	g := r.Group("/internal/oa", noStore, func(c *gin.Context) {
 		sig, err := accesskey.Parse(c.Request.Header, time.Now())
 		if err != nil || sig.Key != key || c.Request.URL.RawQuery != "" || c.Request.URL.ForceQuery {
@@ -41,6 +42,9 @@ func RegisterInternal(r *gin.Engine, key, secret string, mc cache.Cache, content
 		c.Set("signed-body", body)
 		c.Next()
 	})
+	if len(menu) > 0 {
+		g.POST("/mcp", mcpHandler(content, menu[0], replies, client))
+	}
 	g.POST("/publish", signedHandler(func(ctx context.Context, in callback.Message) (any, error) {
 		if in.AuthorizerAppid == "" || len(in.Raw) == 0 {
 			return nil, officialcontent.ErrNotFound
