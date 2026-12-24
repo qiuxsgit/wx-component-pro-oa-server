@@ -312,6 +312,12 @@ type FanPage struct {
 	Scenes    []string `json:"scenes"`
 }
 
+func sortedFanScenes(scenes fanSet) []string {
+	out := slices.AppendSeq([]string{}, maps.Keys(scenes))
+	slices.Sort(out)
+	return out
+}
+
 func (s *Service) Fans(ctx context.Context, scope Scope, q FanFilter) (FanPage, error) {
 	access := provider.Current(ctx)
 	page := FanPage{Items: []Fan{}, CanMass: access.Verified && access.ServiceAccount && slices.Contains(access.FuncIDs, 7), CanRemark: access.Verified && access.ServiceAccount && fanAuthorized(access)}
@@ -369,7 +375,7 @@ func (s *Service) Fans(ctx context.Context, scope Scope, q FanFilter) (FanPage, 
 		}
 		add(f)
 	}
-	page.Scenes = slices.Sorted(maps.Keys(scenes))
+	page.Scenes = sortedFanScenes(scenes)
 	start := (time.Now().Unix()+8*3600)/86400*86400 - 8*3600
 	args := fanArgs(ctx, scope)
 	err = db.QueryRowContext(ctx, "SELECT COUNT(IF(kind='subscribe',1,NULL)),COUNT(IF(kind='unsubscribe',1,NULL)) FROM official_fan_log WHERE "+fanWhere+" AND happened>=?", append(args, start)...).Scan(&page.Added, &page.Lost)

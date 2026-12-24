@@ -1,6 +1,7 @@
 package officialcontent
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,25 @@ import (
 
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/pkg/wxopen"
 )
+
+func TestSortedFanScenes(t *testing.T) {
+	for _, tc := range []struct {
+		input []string
+		want  string
+	}{
+		{nil, "[]"},
+		{[]string{"B", "A", "B"}, `["A","B"]`},
+	} {
+		scenes := fanSet{}
+		for _, scene := range tc.input {
+			scenes[scene] = true
+		}
+		got, err := json.Marshal(sortedFanScenes(scenes))
+		if err != nil || string(got) != tc.want {
+			t.Fatalf("scenes = %s, want %s, err = %v", got, tc.want, err)
+		}
+	}
+}
 
 func TestFanTagMergeRemovalAndPartialSuccess(t *testing.T) {
 	local, remote := fanSet{}, fanSet{}
