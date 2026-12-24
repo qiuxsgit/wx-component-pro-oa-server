@@ -28,6 +28,10 @@
 | [internal/provider/](internal/provider/) 与 [pkg/wxopen/](pkg/wxopen/) | 分别调用服务商和微信接口 |
 | [sqls/init.sql](sqls/init.sql) 与 [cmd/migrate-operations/](cmd/migrate-operations/README.md) | 初始化公众号库，从已有服务商库迁移运营数据 |
 
+## 生产滚动发布
+
+生产 Jenkins 在配置校验和数据库升级通过后加载 [deploy-hosts.sh](scripts/deploy-hosts.sh)。每台先运行 [server.sh](scripts/server.sh) 的 stop 摘流并停止进程，再用 rsync 同步程序、控制脚本及 AEC 的 `.env` 与 `.lb.conf`。start 验证 8099 健康后回流，status 再次确认。任一步失败都会停止后续发布。
+
 ## 与服务商协作
 
 服务商统一管理用户、登录会话、工作空间、账号授权、权限、票据和令牌，负责微信回调的验签、解密与转发。公众号服务没有独立用户体系。公众号服务接收已解密的消息并匹配规则，服务商加密回包或继续下推。
