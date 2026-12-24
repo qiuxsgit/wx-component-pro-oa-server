@@ -15,13 +15,15 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-type operationSession struct{}
+type operationSession struct{ *handoffPlatform }
 
 func (operationSession) Session(context.Context, string, string, string) (provider.Operator, error) {
 	return provider.Operator{OperatorID: "7", Binding: "revision", Permissions: []string{"oa.content.manage"}}, nil
 }
 
 func TestOperations(t *testing.T) {
+	ref := strings.Repeat("a", 64)
+	const oa = "https://oa.example.com"
 	const secret = "test-only service credential"
 	const account = "/tenants/42/authorizers/wx_a"
 	const prefix = "/api/oa/v1" + account + "/operations"
@@ -32,7 +34,7 @@ func TestOperations(t *testing.T) {
 			t.Error("invalid signed request")
 		}
 		var op provider.Operation
-		if json.Unmarshal(body, &op) != nil || op.TenantID != "42" || op.AppID != "wx_a" || op.Binding != "revision" || op.Session != "test" || op.Headers["Authorization"] != "" {
+		if json.Unmarshal(body, &op) != nil || op.TenantID != "42" || op.AppID != "wx_a" || op.Binding != "revision" || op.Session != ref || op.Headers["Authorization"] != "" {
 			t.Error("invalid scope")
 		}
 		w.Header().Set("Set-Cookie", "unexpected=1")
@@ -53,7 +55,7 @@ func TestOperations(t *testing.T) {
 		t.Fatal(err)
 	}
 	engine := New(func(context.Context) error { return nil })
-	RegisterOperations(operatorRoutes(engine.Group("/api/oa/v1", noStore), operationSession{}), client, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	RegisterOperations(RegisterConsole(engine, operationSession{&handoffPlatform{origins: Origins{Console: "https://console.example.com", OA: oa}}}), client, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RequestURI() != account+"/content/materials/file?media_id=1&type=voice" || r.Header.Get("Range") != "bytes=0-1" || provider.Current(r.Context()).Binding != "revision" {
 			t.Error("invalid local resource request")
 		}
@@ -77,8 +79,9 @@ func TestOperations(t *testing.T) {
 		{"POST", "/tenants/42/projects", true, 403, ""},
 		{"GET", account + "/content/../access-keys", false, 403, ""},
 	} {
-		req := httptest.NewRequest(tc.method, prefix+tc.path, strings.NewReader("{}"))
-		req.AddCookie(&http.Cookie{Name: sessionCookie, Value: "test"})
+		req := httptest.NewRequest(tc.method, oa+prefix+tc.path, strings.NewReader("{}"))
+		req.AddCookie(&http.Cookie{Name: oaCookie, Value: ref})
+		req.Header.Set("Origin", oa)
 		req.Header.Set("Authorization", "do-not-forward")
 		req.Header.Set("X-AI-Run-ID", "run")
 		req.Header.Set("Range", "bytes=0-1")

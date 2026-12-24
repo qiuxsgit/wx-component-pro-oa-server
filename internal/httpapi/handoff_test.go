@@ -14,20 +14,22 @@ import (
 )
 
 func (p *handoffPlatform) ConsoleOrigins(context.Context) (provider.Origins, error) {
-	return provider.Origins{Console: p.origins.Console, OA: p.origins.OA, Auth: p.auth}, p.err
+	return provider.Origins{Console: p.origins.Console, OA: p.origins.OA, Auth: p.auth}, p.originsErr
 }
 
 type handoffPlatform struct {
-	auth    string
-	origins Origins
+	originsErr error
+	auth       string
+	origins    Origins
 	testSessions
+	page      string
 	challenge string
 	calls     int
 }
 
 func (p *handoffPlatform) Redeem(_ context.Context, in provider.Handoff) (provider.Reference, error) {
 	p.calls++
-	if in.TenantID != "42" || in.AppID != "wx_a" || in.Page != "docs" || fmt.Sprintf("%x", sha256.Sum256([]byte(in.Verifier))) != p.challenge {
+	if in.TenantID != "42" || in.AppID != "wx_a" || in.Page != p.page || fmt.Sprintf("%x", sha256.Sum256([]byte(in.Verifier))) != p.challenge {
 		return provider.Reference{}, provider.ErrForbidden
 	}
 	return provider.Reference{Session: strings.Repeat("f", 64), MaxAge: 3600}, nil
@@ -42,13 +44,15 @@ func TestHandoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.origins = origins
+	p.page = "docs"
+	query := ""
 	RegisterConsole(r, p)
 	start := func() (*http.Cookie, url.Values) {
-		req := httptest.NewRequest("GET", oa+"/api/oa/v1/handoff/start?tid=42&appid=wx_a&page=docs", nil)
+		req := httptest.NewRequest("GET", oa+"/api/oa/v1/handoff/start?tid=42&appid=wx_a&page="+url.QueryEscape(p.page), nil)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
 		loc, err := w.Result().Location()
-		if w.Code != 303 || err != nil || loc.Scheme+"://"+loc.Host+loc.Path != console+"/oa-entry" || len(w.Result().Cookies()) != 1 {
+		if w.Code != 303 || err != nil || loc.Query().Get("page") != p.page || loc.Scheme+"://"+loc.Host+loc.Path != console+"/oa-entry" || len(w.Result().Cookies()) != 1 {
 			t.Fatalf("start %d", w.Code)
 		}
 		cookie := w.Result().Cookies()[0]
@@ -65,6 +69,9 @@ func TestHandoff(t *testing.T) {
 	p.challenge = q.Get("challenge")
 	complete := func(from string, ck *http.Cookie, want int) *httptest.ResponseRecorder {
 		v := url.Values{"state": {q.Get("state")}, "code": {strings.Repeat("a", 64)}}
+		if query != "" {
+			v.Set("query", query)
+		}
 		req := httptest.NewRequest("POST", oa+"/api/oa/v1/handoff/complete", strings.NewReader(v.Encode()))
 		req.AddCookie(ck)
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -97,7 +104,7 @@ func TestHandoff(t *testing.T) {
 	for _, tc := range []struct {
 		cookie *http.Cookie
 		want   int
-	}{{ref, 200}, {&http.Cookie{Name: sessionCookie, Value: "console"}, 401}} {
+	}{{ref, 200}, {&http.Cookie{Name: "wxcp_user_session", Value: "console"}, 401}} {
 		req := httptest.NewRequest("GET", oa+"/api/oa/v1/tenants/42/authorizers/wx_a/context", nil)
 		req.AddCookie(tc.cookie)
 		w = httptest.NewRecorder()
@@ -106,8 +113,25 @@ func TestHandoff(t *testing.T) {
 			t.Fatalf("operator %d", w.Code)
 		}
 	}
+	for _, page := range []string{"content/drafts", "content/wechat-drafts", "content/materials", "content/records", "content/settings"} {
+		p.page = page
+		a, q = start()
+		p.challenge = q.Get("challenge")
+		want := "/tenants/42/authorizers/wx_a/" + p.page + "?oa_handoff=1"
+		query = ""
+		if p.page == "content/records" {
+			query = "?job=123"
+			want += "&job=123"
+		}
+		if got := complete(console, a, 303).Header().Get("Location"); got != want {
+			t.Errorf("got %q want %q", got, want)
+		}
+	}
 }
 func TestHandoffOrigins(t *testing.T) {
+	if _, err := NewOrigins("", ""); err == nil {
+		t.Error("accepted missing origins")
+	}
 	for _, other := range []string{"", "https://a.example.com", "https://b.example.net", "http://b.example.com", "https://b.example.com/"} {
 		if _, err := NewOrigins("https://a.example.com", other); err == nil {
 			t.Fatalf("accepted %q", other)
@@ -176,15 +200,20 @@ func TestConsoleChangesWithoutRestart(t *testing.T) {
 	get("next.example.com", 503)
 	p.auth = ""
 	get("next.example.com", 303)
-	p.err = provider.ErrUnavailable
+	p.originsErr = provider.ErrUnavailable
 	get("next.example.com", 503)
-	p.err = nil
+	p.originsErr = nil
 	p.origins.OA = ""
-	get("next.example.com", 404)
+	get("next.example.com", 503)
 }
 
 func TestOperationTargets(t *testing.T) {
-	for _, page := range []string{"content", "editor", "menu", "auto-reply", "fans", "analytics"} {
+	for _, page := range []string{"content", "content/other", "https://example.com"} {
+		if validTarget("42", "wx_a", page) {
+			t.Errorf("accepted %s", page)
+		}
+	}
+	for _, page := range []string{"editor", "menu", "auto-reply", "fans", "analytics"} {
 		if !validTarget("42", "wx_a", page) {
 			t.Errorf("missing %s", page)
 		}
@@ -193,11 +222,12 @@ func TestOperationTargets(t *testing.T) {
 		page, query string
 		ok          bool
 	}{
-		{"content", "?view=records&job=123", true},
-		{"content", "?view=materials", true},
-		{"content", "?view=settings", true},
-		{"content", "?job=55", false},
-		{"content", "?view=materials&view=records", false},
+		{"content/records", "?job=123", true},
+		{"content/records", "?job=0", false},
+		{"content/records", "?job=1&job=2", false},
+		{"content/records", "?view=records&job=123", false},
+		{"content/drafts", "?job=123", false},
+		{"content/materials", "?view=settings", false},
 		{"editor", "?draft_id=9223372036854775807", true},
 		{"editor", "?media_id=abc-1_Z", true},
 		{"editor", "?draft_id=1&media_id=foo", false},

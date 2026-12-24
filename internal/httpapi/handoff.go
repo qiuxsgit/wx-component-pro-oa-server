@@ -25,9 +25,6 @@ const pendingPrefix = "__Host-wxcp_oa_start_"
 type Origins struct{ Console, OA string }
 
 func NewOrigins(console, oa string) (Origins, error) {
-	if console == "" && oa == "" {
-		return Origins{}, nil
-	}
 	site := func(origin string) string {
 		host := strings.TrimPrefix(origin, "https://")
 		if openkey.Origin(origin, true) != origin || strings.Contains(host, ":") {
@@ -59,18 +56,17 @@ func RegisterConsole(r *gin.Engine, p ConsoleProvider) *gin.RouterGroup {
 			c.AbortWithStatusJSON(503, gin.H{"error": "temporarily_unavailable"})
 			return
 		}
-		if current.OA != "" {
-			origins, err := NewOrigins(current.Console, current.OA)
-			if err != nil || current.Auth == current.OA || current.Auth == current.Console {
-				c.AbortWithStatusJSON(503, gin.H{"error": "invalid_console_settings"})
-				return
-			}
-			if "https://"+c.Request.Host != current.OA {
-				c.AbortWithStatus(http.StatusForbidden)
-				return
-			}
-			c.Set("oa.origins", origins)
+
+		origins, err := NewOrigins(current.Console, current.OA)
+		if err != nil || current.Auth == current.OA || current.Auth == current.Console {
+			c.AbortWithStatusJSON(503, gin.H{"error": "invalid_console_settings"})
+			return
 		}
+		if "https://"+c.Request.Host != current.OA {
+			c.AbortWithStatus(http.StatusForbidden)
+			return
+		}
+		c.Set("oa.origins", origins)
 		c.Next()
 	})
 	console.GET("/site", func(c *gin.Context) {
@@ -81,11 +77,7 @@ func RegisterConsole(r *gin.Engine, p ConsoleProvider) *gin.RouterGroup {
 		}
 		c.JSON(http.StatusOK, site)
 	})
-	group := console.Group("/handoff", func(c *gin.Context) {
-		if _, ok := c.Get("oa.origins"); !ok {
-			c.AbortWithStatus(http.StatusNotFound)
-		}
-	})
+	group := console.Group("/handoff")
 	group.GET("/start", func(c *gin.Context) { c.MustGet("oa.origins").(Origins).start(c) })
 	group.POST("/complete", func(c *gin.Context) { c.MustGet("oa.origins").(Origins).complete(c, p) })
 	group.GET("/console", func(c *gin.Context) {
@@ -115,7 +107,8 @@ func randomHex() string { var buf [32]byte; rand.Read(buf[:]); return hex.Encode
 
 func validTarget(tid, app, page string) bool {
 	switch page {
-	case "overview", "docs", "access-keys", "content", "menu", "auto-reply", "editor", "fans", "analytics":
+	case "overview", "docs", "access-keys", "menu", "auto-reply", "editor", "fans", "analytics",
+		"content/drafts", "content/wechat-drafts", "content/materials", "content/records", "content/settings":
 		return positiveID(tid) && appIDPattern.MatchString(app)
 	}
 	return false
@@ -128,7 +121,7 @@ func positiveID(raw string) bool {
 
 var mediaIDPattern = regexp.MustCompile("^[a-zA-Z0-9_-]{1,256}$")
 
-// Only preserve the selected content tab, publication or draft. No arbitrary redirect parameters.
+// Only preserve the publication or draft. No arbitrary redirect parameters.
 func operationQuery(page, raw string) (string, bool) {
 	if raw == "" {
 		return "", true
@@ -143,12 +136,9 @@ func operationQuery(page, raw string) (string, bool) {
 		}
 	}
 	switch page {
-	case "content":
-		switch q.Get("view") {
-		case "drafts", "wechat-drafts", "materials", "records", "settings":
-			if len(q) == 1 || len(q) == 2 && q.Get("view") == "records" && positiveID(q.Get("job")) {
-				return "&" + q.Encode(), true
-			}
+	case "content/records":
+		if len(q) == 1 && positiveID(q.Get("job")) {
+			return "&" + q.Encode(), true
 		}
 	case "editor":
 		if len(q) == 1 && (positiveID(q.Get("draft_id")) || mediaIDPattern.MatchString(q.Get("media_id"))) {
