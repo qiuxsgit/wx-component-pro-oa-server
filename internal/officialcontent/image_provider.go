@@ -4,7 +4,7 @@ import (
 	"context"
 
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/aicredit"
-	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/gfs"
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/filestorage"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/oaedit"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/provider"
 )
@@ -30,20 +30,13 @@ type imageRequest struct {
 }
 
 type imageResult struct {
-	ID             int64     `json:"id,string"`
-	State          string    `json:"state"`
-	FrozenPoints   int64     `json:"frozen_points,string"`
-	ChargedPoints  int64     `json:"charged_points,string"`
-	BillingPending bool      `json:"billing_pending"`
-	Failure        string    `json:"error"`
-	File           imageFile `json:"file"`
-}
-
-type imageFile struct {
-	Origin      string `json:"origin"`
-	ID          string `json:"id"`
-	ContentType string `json:"content_type"`
-	Size        int64  `json:"size"`
+	ID             int64            `json:"id,string"`
+	State          string           `json:"state"`
+	FrozenPoints   int64            `json:"frozen_points,string"`
+	ChargedPoints  int64            `json:"charged_points,string"`
+	BillingPending bool             `json:"billing_pending"`
+	Failure        string           `json:"error"`
+	File           filestorage.File `json:"file"`
 }
 
 func (p imageProvider) quote(ctx context.Context, s Scope, actor int64, in ImageJobInput) (ImageQuote, error) {
@@ -81,7 +74,7 @@ func imageCall[T any](ctx context.Context, p imageProvider, action string, in im
 	case "prompt":
 		return out.Result, oaedit.ErrPromptMissing
 	case "storage":
-		return out.Result, gfs.ErrNotConfigured
+		return out.Result, filestorage.ErrNotConfigured
 	case "not_found":
 		return out.Result, ErrNotFound
 	case "input":

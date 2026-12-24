@@ -10,9 +10,9 @@
 | 自动回复 | 回复规则、消息匹配和回复内容生成 |
 | 开放接口 | 账号访问密钥、网页授权、身份兑换和 JS-SDK 页面签名 |
 
-## 发布、粉丝、统计与生图升级
+## 发布、粉丝、统计、生图与文件存储升级
 
-新库由初始化流水线使用 `sqls/init.sql`。现有 OA 库升级时，Jenkins 在集群中使用本次镜像和同一份 AEC 配置启动一次性 Job，按顺序执行 [publication.sql](sqls/publication.sql)、[fans.sql](sqls/fans.sql)、[analytics.sql](sqls/analytics.sql)、[image-link.sql](sqls/image-link.sql)。这四份脚本只建新表，需 OA 数据库账号具备目标库的 CREATE 权限。禁止本机直连环境库或手工执行 SQL。Job 失败即停止部署，已完成的 DDL 会保留，修正后可重跑流水线。服务商先提供 `/internal/oa/task-access` 与 `/internal/oa/sync-accounts`，OA 再启动定时任务。最后更新两个工作台。切换期间避免提交运营任务。首次启动后会对符合条件的已授权账号执行粉丝与统计同步，积压的定时任务会自动执行。
+新库由初始化流水线使用 `sqls/init.sql`。现有 OA 库升级时，Jenkins 在集群中使用本次镜像和同一份 AEC 配置启动一次性 Job，按顺序执行 [publication.sql](sqls/publication.sql)、[fans.sql](sqls/fans.sql)、[analytics.sql](sqls/analytics.sql)、[image-link.sql](sqls/image-link.sql)、[file-storage.sql](sqls/file-storage.sql)。最后一份脚本在草稿资产、素材映射和封面回执所在表添加文件引用列，需 OA 数据库账号具备目标库的 CREATE 和 ALTER 权限。禁止本机直连环境库或手工执行 SQL。Job 失败即停止部署，已完成的 DDL 会保留，修正后可重跑流水线。服务商先提供 `/internal/oa/task-access` 与 `/internal/oa/sync-accounts`，OA 再启动定时任务。最后更新两个工作台。切换期间避免提交运营任务。首次启动后会对符合条件的已授权账号执行粉丝与统计同步，积压的定时任务会自动执行。
 
 所有者在微信工作台的团队角色权限中分别授予粉丝查看与管理、群发、图文删除及数据分析权限。已有公开发布权限不会自动获得群发权限。上线前需核对微信实际授权、API 群发保护及现有回调审计、网页授权身份和下游的取关数据清理边界。
 
@@ -42,7 +42,9 @@
 
 切换生图前暂停旧入口，核对在途任务和冻结点数，再升级服务商、OA 服务及工作台。保留旧表，不迁移旧任务。新任务只通过签名接口 `images/quote`、`images/jobs` 和 `images/jobs/query` 访问服务商，OA 不运行补偿。已生成图片在查询时按 `official_image_link` 幂等关联为草稿资产。
 
-草稿图片预览按账号核验资产，返回禁止缓存的 302 跳转到临时公网地址。封面重新裁剪需要存储端允许工作台来源跨域 GET，请在目标浏览器验证读图和 Canvas 导出。上传微信优先复用素材映射，缺少映射时按 `wechat` 用途读取原图。生产上线前核对 OA 与 Bucket 的地域、内网 DNS 和 HTTPS 连通性，内网失败不会改走公网。常规草稿上传保持原流程。
+草稿图片预览按账号核验资产，返回禁止缓存的 302 跳转到临时公网地址。封面重新裁剪需要存储端允许工作台来源跨域 GET，请在目标浏览器验证读图和 Canvas 导出。上传微信优先复用素材映射，缺少映射时按 `wechat` 用途读取原图。生产上线前核对 OA 与 Bucket 的地域、内网 DNS 和 HTTPS 连通性，内网失败不会改走公网。草稿图片先向 `POST /draft-assets/prepare` 申请表单，浏览器直传到存储，再通过 `POST /draft-assets` 确认票据和文件标识。OA 只保存平台文件 ID。
+
+存量环境升级文件存储时，暂停文件写入、微信推送和生图任务。由两库流水线先执行增量 SQL，再由迁移流水线运行服务商 `admin-cli migrate-file-storage` 的预检、执行及核验。若同时从旧服务商库首次导入运营表，先完成 `migrate-operations`，再迁移文件引用。核验通过后协调切换两个服务及工作台，原文件仍保存在 GFS。
 
 已有业务数据的环境先读[迁移命令](cmd/migrate-operations/README.md)。启动会核对运营表并抬高 Redis 计数器。运行镜像同时包含 `oa-server` 和手工执行的 `migrate-operations`，正常启动不会复制或清理历史数据。
 

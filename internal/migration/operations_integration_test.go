@@ -38,6 +38,14 @@ func fixture(t *testing.T, legacy bool) *sql.DB {
 			columns = "id,tenant_id,authorizer_appid,version,enabled,rules"
 		}
 		exec(t, db, "CREATE TEMPORARY TABLE "+table+" AS SELECT "+columns+" FROM "+table+" t LIMIT 0")
+		if legacy {
+			switch table {
+			case "official_platform_draft":
+				exec(t, db, "ALTER TABLE official_platform_draft DROP COLUMN storage_cover_uploads")
+			case "official_draft_asset", "official_draft_media":
+				exec(t, db, "ALTER TABLE "+table+" DROP COLUMN file_id")
+			}
+		}
 	}
 	return db
 }
@@ -61,6 +69,10 @@ func TestCopyOperations(t *testing.T) {
 	exec(t, src, "INSERT INTO official_reply VALUES (1,1,'wx_ok',2,1,'[]'),(2,1,'wx_revoked',1,1,'[]')")
 	exec(t, src, `INSERT INTO official_platform_draft (id,tenant_id,appid,articles) VALUES
 		(9007199254740993,1,'wx_ok','[{"id":9223372036854775806}]')`)
+	exec(t, src, `INSERT INTO official_draft_asset (id,tenant_id,appid,gfs_file_id,gfs_origin,content_type,byte_size)
+		VALUES (21,1,'wx_ok',9007199254740993,'source','image/png',512)`)
+	exec(t, src, `INSERT INTO official_draft_media (id,appid,gfs_origin,gfs_file_id,article_id,media_value)
+		VALUES (32,'wx_ok','source',9007199254740993,'','body')`)
 	exec(t, src, `INSERT INTO official_image_job_attempt (id,image_job_id,provider_id,model,api_key_sha256,status)
 		VALUES (12,4,5,'model',UNHEX(REPEAT('deadbeef',8)),'done')`)
 	loc := time.FixedZone("UTC+8", 8*3600)

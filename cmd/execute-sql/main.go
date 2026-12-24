@@ -48,7 +48,7 @@ func run() error {
 }
 
 func runScripts(dir string, execute func(string) error) error {
-	for _, name := range []string{"publication.sql", "fans.sql", "analytics.sql", "image-link.sql"} {
+	for _, name := range []string{"publication.sql", "fans.sql", "analytics.sql", "image-link.sql", "file-storage.sql"} {
 		script, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
 			return fmt.Errorf("读取 %s 失败", name)

@@ -81,6 +81,11 @@ func TestOfficialContentAccountScopeAndPermissions(t *testing.T) {
 	if old.Code != 404 {
 		t.Fatal("platform publish route must be removed", old.Code)
 	}
+	for _, path := range []string{"/draft-assets/prepare", "/draft-assets"} {
+		if got := request(t, router, a, "POST", base+"/content"+path, "{}", true); got.Code != 403 {
+			t.Fatalf("upload permission %s %+v", path, got)
+		}
+	}
 	a.AIAvailable = true
 	if got := request(t, router, a, "GET", caps, "", true); !strings.Contains(string(got.Data), `"ai":{"available":true}`) {
 		t.Fatalf("capabilities %s", got.Data)

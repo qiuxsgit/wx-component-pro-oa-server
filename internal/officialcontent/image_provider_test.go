@@ -13,7 +13,7 @@ import (
 
 	"gitee.com/qiuxsgit/wx-component-pro-common/accesskey"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/aicredit"
-	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/gfs"
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/filestorage"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/oaedit"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/provider"
 )
@@ -51,7 +51,7 @@ func TestImageProvider(t *testing.T) {
 			if (in["request_id"] != "req" && in["job_id"] != "99") || len(in) != 4 {
 				t.Errorf("query %s", body)
 			}
-			_, _ = fmt.Fprint(w, `{"code":200,"data":{"Result":{"id":"99","state":"succeeded","file":{"origin":"source","id":"17","content_type":"image/png","size":80}}}}`)
+			_, _ = fmt.Fprint(w, `{"code":200,"data":{"Result":{"id":"99","state":"succeeded","file":{"id":"17","content_type":"image/png","size":80}}}}`)
 		default:
 			t.Errorf("unexpected route %s", r.URL.Path)
 		}
@@ -87,7 +87,7 @@ func TestImageProvider(t *testing.T) {
 }
 
 func TestImageConfigurationErrors(t *testing.T) {
-	for code, want := range map[string]error{"prompt": oaedit.ErrPromptMissing, "storage": gfs.ErrNotConfigured, "quote_changed": aicredit.ErrQuoteChanged} {
+	for code, want := range map[string]error{"prompt": oaedit.ErrPromptMissing, "storage": filestorage.ErrNotConfigured, "quote_changed": aicredit.ErrQuoteChanged} {
 		p := imageProvider{call: func(_ context.Context, _ string, _, out any) error {
 			return json.Unmarshal([]byte(fmt.Sprintf(`{"Error":%q}`, code)), out)
 		}}

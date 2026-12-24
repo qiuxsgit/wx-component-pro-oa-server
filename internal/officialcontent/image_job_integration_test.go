@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/aicredit"
-	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/gfs"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/provider"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/testdb"
 )
@@ -25,11 +24,6 @@ func setupImageJob(t *testing.T) (ImageJobs, Scope, ImageJobInput) {
 		}
 	})
 	s.Recheck = func(context.Context) error { return nil }
-	store, err := storageClient(t, "", "source")
-	if err != nil {
-		t.Fatal(err)
-	}
-	svc.GFS = func(context.Context) (*gfs.Client, error) { return store, nil }
 	draft, err := svc.CreatePlatformDraft(t.Context(), s, []PlatformArticle{{Title: "文章"}})
 	if err != nil {
 		t.Fatal(err)

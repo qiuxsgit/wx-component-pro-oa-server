@@ -92,6 +92,15 @@ func copyTable(ctx context.Context, src, dst *sql.Tx, table string, loc *time.Lo
 	if closeErr := schema.Close(); closeErr != nil {
 		return 0, closeErr
 	}
+	// New file references are populated by admin-cli after importing the original columns.
+	if !slices.Equal(cols, want) {
+		switch table {
+		case "official_platform_draft":
+			want = slices.DeleteFunc(want, func(c string) bool { return c == "storage_cover_uploads" })
+		case "official_draft_asset", "official_draft_media":
+			want = slices.DeleteFunc(want, func(c string) bool { return c == "file_id" })
+		}
+	}
 	if err != nil || !slices.Equal(cols, want) || cols[0] != "id" {
 		return 0, fmt.Errorf("列不一致，源 %v，目标 %v", cols, want)
 	}
@@ -99,8 +108,9 @@ func copyTable(ctx context.Context, src, dst *sql.Tx, table string, loc *time.Lo
 	if err := dst.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table).Scan(&existing); err != nil {
 		return 0, err
 	}
-	lookup := "SELECT * FROM " + table + " WHERE id=?"
-	insert := "INSERT INTO " + table + " VALUES (?" + strings.Repeat(",?", len(cols)-1) + ")"
+	columns := "`" + strings.Join(want, "`,`") + "`"
+	lookup := "SELECT " + columns + " FROM " + table + " WHERE id=?"
+	insert := "INSERT INTO " + table + " (" + columns + ") VALUES (?" + strings.Repeat(",?", len(cols)-1) + ")"
 	var high int64
 	var added, matched, unbound int
 	row, saved := make([]sql.NullString, len(cols)), make([]sql.NullString, len(cols))

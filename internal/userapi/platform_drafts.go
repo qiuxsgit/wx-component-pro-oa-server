@@ -2,10 +2,9 @@ package userapi
 
 import (
 	"context"
-	"fmt"
-	"io"
 	"net/http"
 
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/filestorage"
 	oa "gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/officialcontent"
 	"github.com/gin-gonic/gin"
 )
@@ -94,25 +93,20 @@ func (a *API) registerPlatformDrafts(register contentRegister) {
 		}
 		return service.ResolvePlatformPush(c.Request.Context(), scope, id, body.MediaID)
 	})
+	write("POST", "/draft-assets/prepare", "oa.draft_asset.prepare", func(c *gin.Context, scope oa.Scope) (any, error) {
+		var input filestorage.Request
+		if err := bindContent(c, &input); err != nil {
+			return nil, err
+		}
+		c.Header("Cache-Control", "private, no-store")
+		return service.PrepareDraftAsset(c.Request.Context(), scope, input)
+	})
 	write("POST", "/draft-assets", "oa.draft_asset.upload", func(c *gin.Context, scope oa.Scope) (any, error) {
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, oa.MaxDraftAssetBytes+(1<<20))
-		if err := c.Request.ParseMultipartForm(1 << 20); err != nil {
-			return nil, oa.InputError("请选择有效的图片文件")
+		var receipt filestorage.Receipt
+		if err := bindContent(c, &receipt); err != nil {
+			return nil, err
 		}
-		defer c.Request.MultipartForm.RemoveAll() //nolint:errcheck // Best-effort cleanup.
-		file, header, err := c.Request.FormFile("file")
-		if err != nil {
-			return nil, oa.InputError("请选择要上传的图片")
-		}
-		defer file.Close() //nolint:errcheck // The file is only read.
-		if header.Size > oa.MaxDraftAssetBytes {
-			return nil, oa.InputError("图片不能超过 10 MB")
-		}
-		data, err := io.ReadAll(file)
-		if err != nil {
-			return nil, fmt.Errorf("read draft asset: %w", err)
-		}
-		return service.UploadDraftAsset(c.Request.Context(), scope, header.Filename, data)
+		return service.ConfirmDraftAsset(c.Request.Context(), scope, receipt)
 	})
 	register("GET", "/draft-assets/:id", permMember, "", func(c *gin.Context, scope oa.Scope) (any, error) {
 		id, ok := positiveID(c.Param("id"))

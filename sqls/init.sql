@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS official_platform_draft (
     version BIGINT NOT NULL DEFAULT 1,
     articles JSON NOT NULL,
     cover_uploads JSON DEFAULT NULL,
+    storage_cover_uploads JSON DEFAULT NULL,
     updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
     pushed_version BIGINT NOT NULL DEFAULT 0,
     pushed_at DATETIME(3) DEFAULT NULL,
@@ -76,11 +77,13 @@ CREATE TABLE IF NOT EXISTS official_draft_asset (
     id BIGINT NOT NULL,
     tenant_id BIGINT NOT NULL,
     appid VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-    gfs_file_id BIGINT NOT NULL,
-    gfs_origin CHAR(64) NOT NULL,
+    file_id BIGINT NOT NULL DEFAULT 0,
+    gfs_file_id BIGINT DEFAULT NULL,
+    gfs_origin CHAR(64) DEFAULT NULL,
     content_type VARCHAR(32) NOT NULL,
     byte_size BIGINT NOT NULL,
-    PRIMARY KEY (id)
+    PRIMARY KEY (id),
+    KEY idx_draft_asset_file (tenant_id, appid, file_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS official_draft_push (
@@ -112,12 +115,14 @@ CREATE TABLE IF NOT EXISTS official_draft_push_link (
 CREATE TABLE IF NOT EXISTS official_draft_media (
     id BIGINT NOT NULL,
     appid VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-    gfs_origin CHAR(64) NOT NULL,
-    gfs_file_id BIGINT NOT NULL,
+    gfs_origin CHAR(64) DEFAULT NULL,
+    gfs_file_id BIGINT DEFAULT NULL,
+    file_id BIGINT DEFAULT NULL,
     article_id VARCHAR(64) NOT NULL,
     media_value VARCHAR(1024) NOT NULL,
     PRIMARY KEY (id),
-    UNIQUE KEY uk_draft_media (appid, gfs_origin, gfs_file_id, article_id)
+    UNIQUE KEY uk_draft_media (appid, gfs_origin, gfs_file_id, article_id),
+    UNIQUE KEY uk_storage_media (appid, file_id, article_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS official_image_job (

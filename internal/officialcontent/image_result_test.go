@@ -4,21 +4,19 @@ import (
 	"context"
 	"testing"
 
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/filestorage"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/provider"
 )
 
 func TestImageFileToDraftAsset(t *testing.T) {
-	file := imageFile{Origin: "source", ID: "9007199254740993", ContentType: "image/png", Size: 42}
-	if _, err := file.draftAsset("other"); err == nil {
-		t.Error("accepted mismatched source")
-	}
-	asset, err := file.draftAsset("source")
-	if err != nil || asset.GFSFileID != 9007199254740993 || asset.Size != 42 || asset.ContentType != "image/png" {
+	file := filestorage.File{ID: "9007199254740993", ContentType: "image/png", Size: 42}
+	asset, err := draftAssetFromFile(file)
+	if err != nil || asset.FileID != 9007199254740993 || asset.Size != 42 || asset.ContentType != "image/png" {
 		t.Fatalf("asset %+v, %v", asset, err)
 	}
 	file.ID = "https://bucket/object"
-	if _, err := file.draftAsset("source"); err == nil {
-		t.Error("accepted URL as GFS identifier")
+	if _, err := draftAssetFromFile(file); err == nil {
+		t.Error("accepted URL as file identifier")
 	}
 }
 

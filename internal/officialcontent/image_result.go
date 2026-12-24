@@ -28,12 +28,14 @@ func (j ImageJobs) apply(ctx context.Context, s Scope, job ImageJob, result imag
 			if err := s.Recheck(ctx); err != nil {
 				return ImageJob{}, err
 			}
-			store, err := j.Content.draftAssetStore(ctx)
+			var err error
+			asset, err = draftAssetFromFile(result.File)
 			if err != nil {
 				return ImageJob{}, err
 			}
-			asset, err = result.File.draftAsset(store.Origin())
-			if err != nil {
+			// A completed job can outlive the active storage configuration.
+			// Verify its source and workspace without downloading the image.
+			if _, err := j.Content.Storage.PreviewURL(ctx, asset.FileID); err != nil {
 				return ImageJob{}, err
 			}
 		}

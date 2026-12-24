@@ -10,6 +10,13 @@ import (
 func TestUpgradeScope(t *testing.T) {
 	var order []string
 	err := runScripts("../../sqls", func(script string) error {
+		if strings.Contains(script, "storage_cover_uploads") {
+			if !strings.Contains(script, "information_schema") || !strings.Contains(script, "uk_storage_media") {
+				t.Fatal("storage upgrade must be repeatable and index new references")
+			}
+			order = append(order, "file-storage")
+			return nil
+		}
 		for _, s := range strings.Split(script, ";") {
 			if strings.TrimSpace(s) == "" {
 				continue
@@ -21,7 +28,7 @@ func TestUpgradeScope(t *testing.T) {
 		}
 		return nil
 	})
-	want := []string{"official_mass_settings", "official_mass_batch", "official_fan", "official_fan_tag", "official_fan_log", "official_analytics_day", "official_image_link"}
+	want := []string{"official_mass_settings", "official_mass_batch", "official_fan", "official_fan_tag", "official_fan_log", "official_analytics_day", "official_image_link", "file-storage"}
 	if err != nil || !reflect.DeepEqual(order, want) {
 		t.Fatal(order, err)
 	}

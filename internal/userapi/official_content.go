@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/authorizer"
-	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/gfs"
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/filestorage"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/httpx"
 	oa "gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/officialcontent"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/oplog"
@@ -350,9 +350,13 @@ func contentError(c *gin.Context, err error) {
 		httpx.ErrorL(c, http.StatusBadRequest, input.Error())
 	case errors.Is(err, oa.ErrNotFound):
 		httpx.ErrorS(c, httpx.SubNotFound, "记录不存在")
-	case errors.Is(err, gfs.ErrNotConfigured):
+	case errors.Is(err, filestorage.ErrOrigin):
+		httpx.ErrorL(c, http.StatusConflict, err.Error())
+	case errors.Is(err, filestorage.ErrInvalid):
+		httpx.ErrorL(c, http.StatusBadRequest, err.Error())
+	case errors.Is(err, filestorage.ErrNotConfigured):
 		httpx.ErrorL(c, http.StatusServiceUnavailable, "图片存储尚未配置，请联系管理员")
-	case errors.Is(err, gfs.ErrObjectUnavailable):
+	case errors.Is(err, filestorage.ErrObjectUnavailable):
 		httpx.ErrorL(c, http.StatusServiceUnavailable, "图片存储暂不可用，请稍后重试")
 	case errors.Is(err, authorizer.ErrNeedReauth), errors.Is(err, oa.ErrReauthorize), errors.Is(err, oa.ErrPermission), errors.Is(err, oa.ErrAccountType):
 		httpx.ErrorL(c, http.StatusForbidden, err.Error())

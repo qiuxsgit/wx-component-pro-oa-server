@@ -5,17 +5,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"image"
 	_ "image/jpeg" // Register JPEG decoding for uploaded draft images.
 	_ "image/png"  // Register PNG decoding for uploaded draft images.
-	"net/http"
-	"path"
 	"strconv"
-	"strings"
-	"unicode"
 
-	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/gfs"
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/filestorage"
 )
 
 const MaxDraftAssetBytes = 10 << 20
@@ -23,8 +18,7 @@ const maxDraftAssetPixels = 40_000_000
 
 type DraftAsset struct {
 	ID          int64  `json:"id,string"`
-	GFSFileID   int64  `json:"-"`
-	GFSOrigin   string `json:"-"`
+	FileID      int64  `json:"-"`
 	ContentType string `json:"content_type"`
 	Size        int64  `json:"size"`
 }
@@ -34,93 +28,61 @@ func (s *Service) DraftAsset(ctx context.Context, scope Scope, id int64) (DraftA
 	return s.Jobs.draftAsset(ctx, scope, id)
 }
 
-func (s *Service) UploadDraftAsset(ctx context.Context, scope Scope, name string, data []byte) (DraftAsset, error) {
-	asset, err := s.uploadDraftObject(ctx, scope, name, data)
+func (s *Service) PrepareDraftAsset(ctx context.Context, scope Scope, req filestorage.Request) (filestorage.Form, error) {
+	if err := scope.Recheck(ctx); err != nil {
+		return filestorage.Form{}, err
+	}
+	return s.Storage.Prepare(ctx, req)
+}
+
+func (s *Service) ConfirmDraftAsset(ctx context.Context, scope Scope, receipt filestorage.Receipt) (DraftAsset, error) {
+	if err := scope.Recheck(ctx); err != nil {
+		return DraftAsset{}, err
+	}
+	file, err := s.Storage.Confirm(ctx, receipt)
 	if err != nil {
 		return DraftAsset{}, err
 	}
-	if err := s.Jobs.insertDraftAsset(ctx, scope, &asset); err != nil {
-		return DraftAsset{}, err
-	}
-	return asset, nil
-}
-
-func (s *Service) uploadDraftObject(ctx context.Context, scope Scope, name string, data []byte) (DraftAsset, error) {
-	contentType, err := draftAssetType(data)
+	asset, err := draftAssetFromFile(file)
 	if err != nil {
 		return DraftAsset{}, err
 	}
 	if err := scope.Recheck(ctx); err != nil {
 		return DraftAsset{}, err
 	}
-	client, err := s.draftAssetStore(ctx)
+	unlock, err := s.lockDraft(ctx, scope.AppID, "asset:"+file.ID)
 	if err != nil {
 		return DraftAsset{}, err
 	}
-	ext := ".jpg"
-	if contentType == "image/png" {
-		ext = ".png"
+	defer unlock()
+	err = s.Jobs.db.QueryRowContext(ctx, `SELECT id FROM official_draft_asset WHERE tenant_id=? AND appid=? AND file_id=? LIMIT 1`, scope.TenantID, scope.AppID, asset.FileID).Scan(&asset.ID)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = s.Jobs.insertDraftAsset(ctx, scope, &asset)
 	}
-	name = path.Base(name)
-	name = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return -1
-		}
-		return r
-	}, strings.TrimSuffix(name, path.Ext(name)))
-	if name == "" {
-		name = "draft"
-	}
-	fileID, err := client.UploadObject(ctx, fmt.Sprintf("wxcp-draft-assets/%d/{{uuid}}%s", scope.TenantID, ext), name+ext, data)
-	if err != nil {
-		return DraftAsset{}, err
-	}
-	return DraftAsset{GFSFileID: fileID, GFSOrigin: client.Origin(), ContentType: contentType, Size: int64(len(data))}, nil
-}
-
-func (s *Service) assetSource(ctx context.Context, scope Scope, id int64) (DraftAsset, *gfs.Client, error) {
-	asset, err := s.DraftAsset(ctx, scope, id)
-	if err != nil {
-		return asset, nil, err
-	}
-	client, err := s.draftAssetStore(ctx)
-	if err != nil {
-		return asset, nil, err
-	}
-	if client.Origin() != asset.GFSOrigin {
-		return asset, nil, ErrNotFound
-	}
-	return asset, client, nil
+	return asset, err
 }
 
 func (s *Service) DraftAssetPreview(ctx context.Context, scope Scope, id int64) (string, error) {
-	asset, client, err := s.assetSource(ctx, scope, id)
+	asset, err := s.DraftAsset(ctx, scope, id)
 	if err != nil {
 		return "", err
 	}
-	return client.PreviewURL(ctx, asset.GFSFileID)
+	return s.Storage.PreviewURL(ctx, asset.FileID)
 }
 
 func (s *Service) ReadDraftAsset(ctx context.Context, scope Scope, id int64) ([]byte, string, error) {
-	asset, client, err := s.assetSource(ctx, scope, id)
+	asset, err := s.DraftAsset(ctx, scope, id)
 	if err != nil {
 		return nil, "", err
 	}
-	data, err := client.ReadObject(ctx, asset.GFSFileID, asset.Size)
+	data, err := s.Storage.ReadObject(ctx, asset.FileID, asset.Size)
 	if err != nil {
 		return nil, "", err
 	}
-	if int64(len(data)) != asset.Size || http.DetectContentType(data) != asset.ContentType {
-		return nil, "", gfs.ErrObjectUnavailable
+	if kind, err := draftAssetType(data); err != nil || int64(len(data)) != asset.Size || kind != asset.ContentType {
+		return nil, "", filestorage.ErrObjectUnavailable
 	}
 	return data, asset.ContentType, nil
-}
-
-func (s *Service) draftAssetStore(ctx context.Context) (*gfs.Client, error) {
-	if s.GFS == nil {
-		return nil, gfs.ErrNotConfigured
-	}
-	return s.GFS(ctx)
 }
 
 func draftAssetType(data []byte) (string, error) {
@@ -142,9 +104,9 @@ func draftAssetType(data []byte) (string, error) {
 
 func (r *Repository) draftAsset(ctx context.Context, scope Scope, id int64) (DraftAsset, error) {
 	var asset DraftAsset
-	err := r.db.QueryRowContext(ctx, `SELECT id,gfs_file_id,gfs_origin,content_type,byte_size FROM official_draft_asset
+	err := r.db.QueryRowContext(ctx, `SELECT id,file_id,content_type,byte_size FROM official_draft_asset
 		WHERE id=? AND tenant_id=? AND appid=?`, id, scope.TenantID, scope.AppID).
-		Scan(&asset.ID, &asset.GFSFileID, &asset.GFSOrigin, &asset.ContentType, &asset.Size)
+		Scan(&asset.ID, &asset.FileID, &asset.ContentType, &asset.Size)
 	if errors.Is(err, sql.ErrNoRows) {
 		return DraftAsset{}, ErrNotFound
 	}
@@ -163,17 +125,16 @@ func (r *Repository) insertDraftAssetWith(ctx context.Context, writer draftAsset
 	return r.ids.Insert(ctx, "official_draft_asset", func(id int64) error {
 		asset.ID = id
 		_, err := writer.ExecContext(ctx, `INSERT INTO official_draft_asset
-			(id,tenant_id,appid,gfs_file_id,gfs_origin,content_type,byte_size) VALUES (?,?,?,?,?,?,?)`,
-			id, scope.TenantID, scope.AppID, asset.GFSFileID, asset.GFSOrigin, asset.ContentType, asset.Size)
+			(id,tenant_id,appid,file_id,content_type,byte_size) VALUES (?,?,?,?,?,?)`,
+			id, scope.TenantID, scope.AppID, asset.FileID, asset.ContentType, asset.Size)
 		return err
 	})
 }
 
-// Only the existing draft asset table requires a numeric GFS file identifier.
-func (file imageFile) draftAsset(origin string) (DraftAsset, error) {
+func draftAssetFromFile(file filestorage.File) (DraftAsset, error) {
 	id, err := strconv.ParseInt(file.ID, 10, 64)
-	if err != nil || id <= 0 || file.Origin != origin || file.Size <= 0 || file.Size > MaxDraftAssetBytes || file.ContentType != "image/png" && file.ContentType != "image/jpeg" {
-		return DraftAsset{}, gfs.ErrObjectUnavailable
+	if err != nil || id <= 0 || file.Size <= 0 || file.Size > MaxDraftAssetBytes || file.ContentType != "image/png" && file.ContentType != "image/jpeg" {
+		return DraftAsset{}, filestorage.ErrObjectUnavailable
 	}
-	return DraftAsset{GFSOrigin: origin, GFSFileID: id, ContentType: file.ContentType, Size: file.Size}, nil
+	return DraftAsset{FileID: id, ContentType: file.ContentType, Size: file.Size}, nil
 }

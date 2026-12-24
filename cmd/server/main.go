@@ -17,7 +17,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
 	"gitee.com/qiuxsgit/wx-component-pro-common/secretbox"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/cache"
-	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/gfs"
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/filestorage"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/httpapi"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/jssdk"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/migration"
@@ -91,7 +91,7 @@ func run(ctx context.Context) error {
 		locks := cache.Redis{Client: rdb}
 		content := officialcontent.New(officialcontent.Deps{
 			Wx: wxopen.NewClient(), Profiles: client, Tokens: provider.Tokens{Client: client}, Cache: locks,
-			Jobs: officialcontent.NewRepository(db, ids), GFS: func(ctx context.Context) (*gfs.Client, error) { return gfs.FromProvider(ctx, client) },
+			Jobs: officialcontent.NewRepository(db, ids), Storage: filestorage.New(client),
 		})
 		images := officialcontent.NewImageJobs(content, client)
 		replies := officialreply.NewRepository(db, ids)

@@ -318,7 +318,7 @@ func (s *Service) platformBodyImage(ctx context.Context, scope Scope, id int64) 
 	if !errors.Is(err, sql.ErrNoRows) {
 		return "", err
 	}
-	lock, err := s.lockDraft(ctx, scope.AppID, "media:"+revision([]any{asset.GFSOrigin, asset.GFSFileID, ""}))
+	lock, err := s.lockDraft(ctx, scope.AppID, "media:"+revision([]any{asset.FileID, ""}))
 	if err != nil {
 		return "", err
 	}
@@ -348,7 +348,7 @@ func (s *Service) platformCoverMedia(ctx context.Context, scope Scope, draftID i
 	if err != nil {
 		return "", err
 	}
-	if previous.GFSOrigin == asset.GFSOrigin && previous.GFSFileID == asset.GFSFileID && previous.MediaID != "" {
+	if previous.FileID == asset.FileID && previous.MediaID != "" {
 		return previous.MediaID, nil
 	}
 	var mediaID string

@@ -161,28 +161,27 @@ func (r *Repository) finishPlatformPush(ctx context.Context, scope Scope, id int
 func (r *Repository) platformAssetMapping(ctx context.Context, appID string, asset DraftAsset, articleID string) (string, error) {
 	var media string
 	err := r.db.QueryRowContext(ctx, `SELECT media_value FROM official_draft_media
-		WHERE appid=? AND gfs_origin=? AND gfs_file_id=? AND article_id=?`, appID, asset.GFSOrigin, asset.GFSFileID, articleID).Scan(&media)
+		WHERE appid=? AND file_id=? AND article_id=?`, appID, asset.FileID, articleID).Scan(&media)
 	return media, err
 }
 
 func (r *Repository) savePlatformBodyMapping(ctx context.Context, appID string, asset DraftAsset, media string) error {
 	return r.ids.Insert(ctx, "official_draft_media", func(id int64) error {
-		_, err := r.db.ExecContext(ctx, `INSERT INTO official_draft_media (id,appid,gfs_origin,gfs_file_id,article_id,media_value)
-			VALUES (?,?,?,?,'',?)`, id, appID, asset.GFSOrigin, asset.GFSFileID, media)
+		_, err := r.db.ExecContext(ctx, `INSERT INTO official_draft_media (id,appid,file_id,article_id,media_value)
+			VALUES (?,?,?,'',?)`, id, appID, asset.FileID, media)
 		return err
 	})
 }
 
 type platformCoverUpload struct {
-	GFSOrigin string `json:"gfs_origin"`
-	GFSFileID int64  `json:"gfs_file_id"`
-	MediaID   string `json:"media_id"`
+	FileID  int64  `json:"file_id,string"`
+	MediaID string `json:"media_id"`
 }
 
 func (r *Repository) platformCoverUpload(ctx context.Context, scope Scope, draftID int64, articleID string) (platformCoverUpload, error) {
 	var upload platformCoverUpload
 	var raw []byte
-	err := r.db.QueryRowContext(ctx, `SELECT JSON_EXTRACT(cover_uploads, ?) FROM official_platform_draft
+	err := r.db.QueryRowContext(ctx, `SELECT JSON_EXTRACT(storage_cover_uploads, ?) FROM official_platform_draft
 		WHERE tenant_id=? AND appid=? AND id=?`, `$."`+articleID+`"`, scope.TenantID, scope.AppID, draftID).Scan(&raw)
 	if err != nil || len(raw) == 0 {
 		return upload, err
@@ -192,11 +191,11 @@ func (r *Repository) platformCoverUpload(ctx context.Context, scope Scope, draft
 
 func (r *Repository) savePlatformCoverUpload(ctx context.Context, scope Scope, draftID int64, articleID string, asset DraftAsset, mediaID string) error {
 	_, err := r.db.ExecContext(ctx, `UPDATE official_platform_draft
-		SET cover_uploads=JSON_SET(COALESCE(cover_uploads, JSON_OBJECT()), ?,
-			JSON_OBJECT('gfs_origin', ?, 'gfs_file_id', ?, 'media_id', ?))
+		SET storage_cover_uploads=JSON_SET(COALESCE(storage_cover_uploads, JSON_OBJECT()), ?,
+			JSON_OBJECT('file_id', ?, 'media_id', ?))
 		WHERE tenant_id=? AND appid=? AND id=?
 			AND JSON_CONTAINS(articles, JSON_OBJECT('id', ?, 'cover_asset_id', ?))`,
-		`$."`+articleID+`"`, asset.GFSOrigin, asset.GFSFileID, mediaID, scope.TenantID, scope.AppID, draftID, articleID, strconv.FormatInt(asset.ID, 10))
+		`$."`+articleID+`"`, strconv.FormatInt(asset.FileID, 10), mediaID, scope.TenantID, scope.AppID, draftID, articleID, strconv.FormatInt(asset.ID, 10))
 	return err
 }
 
