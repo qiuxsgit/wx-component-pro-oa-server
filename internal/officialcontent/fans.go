@@ -162,11 +162,25 @@ type fanQuery interface {
 }
 
 func listFans(ctx context.Context, db fanQuery, scope Scope, lock bool) ([]Fan, error) {
-	q := "SELECT id,openid,unionid,remark,wx_remark,scene,followed FROM official_fan WHERE " + fanWhere + " ORDER BY followed DESC,id DESC"
+	// Project only trusted values before filtering or deriving a selection.
+	o := provider.Current(ctx).OpenAccount
+	args := fanArgs(ctx, scope)
+	projection := "''"
+	switch {
+	case o.Legacy():
+		projection = "IF(binding_id IS NULL,unionid,'')"
+	case o.Bound():
+		projection = `IF(f.binding_id=CAST(? AS SIGNED) AND EXISTS (
+ SELECT 1 FROM oa_union_identity u WHERE u.binding_id=f.binding_id AND u.openid=f.openid
+ AND u.tenant_id=f.tenant_id AND u.appid=f.appid AND u.ownership_binding=f.ownership_binding
+ AND u.open_appid=? AND u.unionid=f.unionid AND u.conflict=0),f.unionid,'')`
+		args = append([]any{o.BindingID, o.OpenAppID}, args...)
+	}
+	q := "SELECT id,openid," + projection + ",remark,wx_remark,scene,followed FROM official_fan f WHERE " + fanWhere + " ORDER BY followed DESC,id DESC"
 	if lock {
 		q += " FOR UPDATE"
 	}
-	rows, err := db.QueryContext(ctx, q, fanArgs(ctx, scope)...)
+	rows, err := db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}

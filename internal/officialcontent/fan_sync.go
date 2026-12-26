@@ -14,6 +14,7 @@ import (
 
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/callback"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/provider"
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/unionidentity"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/pkg/wxopen"
 )
 
@@ -278,6 +279,9 @@ func (s *Service) syncFans(ctx context.Context, scope Scope) (string, error) {
 			return "", err
 		}
 	}
+	if err = recheckFanAccount(ctx, scope); err != nil {
+		return "", err
+	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
@@ -309,7 +313,18 @@ func (s *Service) syncFans(ctx context.Context, scope Scope) (string, error) {
 		members[string(t.ID)] = fanSet{}
 	}
 	inserts := []Fan{}
+	conflicts := 0
 	for oid, p := range profiles {
+		if *p.Subscribe == 1 {
+			conflict, e := s.collectFan(ctx, tx, scope, oid, p.UnionID)
+			if e != nil {
+				return "", e
+			}
+			if conflict {
+				conflicts++
+				p.UnionID = ""
+			}
+		}
 		f := active[oid]
 		if old[oid].ID != f.ID {
 			continue
@@ -343,6 +358,9 @@ func (s *Service) syncFans(ctx context.Context, scope Scope) (string, error) {
 				return "", e
 			}
 			f = Fan{ID: strconv.FormatInt(id, 10), OpenID: oid}
+		}
+		if provider.Current(ctx).OpenAccount.Bound() && p.UnionID == "" {
+			p.UnionID = f.UnionID
 		}
 		if f.UnionID != p.UnionID || f.Scene != p.Scene || f.Followed != p.Followed || f.WXRemark != p.Remark || newFan {
 			f.UnionID, f.Scene, f.Followed, f.WXRemark = p.UnionID, p.Scene, p.Followed, p.Remark
@@ -407,18 +425,62 @@ func (s *Service) syncFans(ctx context.Context, scope Scope) (string, error) {
 	if pending != 0 {
 		detail = fmt.Sprintf("标签仍有 %d 项差异，请在标签管理中核对", pending)
 	}
+	if conflicts > 0 {
+		detail = strings.TrimSpace(fmt.Sprintf("%s 有 %d 项微信身份冲突，请核实", detail, conflicts))
+	}
 	return detail, tx.Commit()
 }
 
+func recheckFanAccount(ctx context.Context, scope Scope) error {
+	a := provider.Current(ctx)
+	if a.Client == nil {
+		if a.OpenAccount == nil {
+			return nil
+		}
+		return provider.ErrUnavailable
+	}
+	current, err := a.Client.AccountAccess(ctx, scope.TenantID, scope.AppID, a.Binding)
+	if err != nil {
+		return err
+	}
+	if !a.OpenAccount.Same(current.OpenAccount) {
+		return InputError("开放平台绑定已变化，请重试")
+	}
+	if !current.Verified || !fanAuthorized(current) {
+		return ErrPermission
+	}
+	return nil
+}
+
+func (s *Service) collectFan(ctx context.Context, tx *sql.Tx, scope Scope, openID, unionID string) (bool, error) {
+	a := provider.Current(ctx)
+	o := a.OpenAccount
+	if !o.Bound() || unionID == "" {
+		return false, nil
+	}
+	return s.Unions.Save(ctx, tx, unionidentity.Row{
+		Scope:  unionidentity.Scope{TenantID: scope.TenantID, AppID: scope.AppID, Ownership: a.Binding, BindingID: o.BindingID, OpenAppID: o.OpenAppID},
+		OpenID: openID, UnionID: unionID, Source: "fan",
+	})
+}
+
 func saveFanProfiles(ctx context.Context, tx *sql.Tx, scope Scope, updates []Fan) error {
+	o := provider.Current(ctx).OpenAccount
+	var version any
+	if o.Bound() {
+		version = o.BindingID
+	}
 	for batch := range slices.Chunk(updates, 300) {
 		var args []any
 		for _, f := range batch {
 			args = append(args, fanArgs(ctx, scope)...)
-			args = append(args, f.ID, f.OpenID, f.UnionID, f.Remark, f.WXRemark, f.Scene, f.Followed)
+			if !o.Legacy() && !o.Bound() {
+				f.UnionID = ""
+			}
+			args = append(args, f.ID, f.OpenID, f.UnionID, version, f.Remark, f.WXRemark, f.Scene, f.Followed)
 		}
-		values := strings.TrimSuffix(strings.Repeat("(?,?,?,?,?,?,?,?,?,?),", len(batch)), ",")
-		_, err := tx.ExecContext(ctx, "INSERT INTO official_fan (tenant_id,appid,ownership_binding,id,openid,unionid,remark,wx_remark,scene,followed) VALUES "+values+" ON DUPLICATE KEY UPDATE unionid=VALUES(unionid),wx_remark=VALUES(wx_remark),scene=VALUES(scene),followed=VALUES(followed)", args...)
+		values := strings.TrimSuffix(strings.Repeat("(?,?,?,?,?,?,?,?,?,?,?),", len(batch)), ",")
+		_, err := tx.ExecContext(ctx, "INSERT INTO official_fan (tenant_id,appid,ownership_binding,id,openid,unionid,binding_id,remark,wx_remark,scene,followed) VALUES "+values+" ON DUPLICATE KEY UPDATE unionid=VALUES(unionid),binding_id=VALUES(binding_id),wx_remark=VALUES(wx_remark),scene=VALUES(scene),followed=VALUES(followed)", args...)
 		if err != nil {
 			return err
 		}
@@ -445,6 +507,7 @@ func (s *Service) HandleFanEvent(ctx context.Context, scope Scope, msg *callback
 	var envelope struct{ CreateTime int64 }
 	_ = xml.Unmarshal(msg.Raw, &envelope)
 	at := envelope.CreateTime
+	var unionID string
 	tx, err := s.Jobs.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -482,9 +545,23 @@ func (s *Service) HandleFanEvent(ctx context.Context, scope Scope, msg *callback
 			if e != nil || *p.Subscribe == 0 {
 				return e
 			}
+			if e = recheckFanAccount(ctx, scope); e != nil {
+				return e
+			}
+			conflict, e := s.collectFan(ctx, tx, scope, oid, p.UnionID)
+			if e != nil {
+				return e
+			}
+			if conflict {
+				if e = s.fanLog(ctx, tx, scope, "partial", time.Now().Unix(), "微信身份冲突，请核实"); e != nil {
+					return e
+				}
+			} else {
+				unionID = p.UnionID
+			}
 			at = p.Followed
 			if f.ID != "" && at <= f.Followed {
-				return nil
+				return tx.Commit()
 			}
 		}
 	}
@@ -519,7 +596,7 @@ func (s *Service) HandleFanEvent(ctx context.Context, scope Scope, msg *callback
 		if e != nil {
 			return e
 		}
-		fresh := Fan{ID: strconv.FormatInt(id, 10), OpenID: oid, Followed: at}
+		fresh := Fan{ID: strconv.FormatInt(id, 10), OpenID: oid, UnionID: unionID, Followed: at}
 		if strings.HasPrefix(msg.EventKey, "qrscene_") {
 			fresh.Scene = "ADD_SCENE_QR_CODE"
 		}

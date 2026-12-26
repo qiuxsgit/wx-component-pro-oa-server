@@ -120,6 +120,7 @@ func TestOAuthFlow(t *testing.T) {
 }
 
 type fakeProvider struct {
+	snapshot  *provider.OpenAccount
 	exchanges int
 	auth      string
 }
@@ -128,12 +129,12 @@ func (p *fakeProvider) ConsoleOrigins(context.Context) (provider.Origins, error)
 	return provider.Origins{Auth: p.auth}, nil
 }
 
-func (*fakeProvider) Account(context.Context, string, string, string, string) (provider.Authorization, error) {
-	return provider.Authorization{ComponentAppID: "wx_component", Binding: "fixture-binding"}, nil
+func (p *fakeProvider) Account(context.Context, string, string, string, string) (provider.Authorization, error) {
+	return provider.Authorization{OpenAccount: p.snapshot, ComponentAppID: "wx_component", Binding: "fixture-binding"}, nil
 }
 func (f *fakeProvider) ExchangeOAuth(context.Context, string, string, string, string) (provider.Identity, error) {
 	f.exchanges++
-	return provider.Identity{OpenID: "OpenID"}, nil
+	return provider.Identity{OpenAccount: f.snapshot, OpenID: "OpenID"}, nil
 }
 
 type fakeIdentity struct{}
@@ -213,5 +214,58 @@ func TestProviderIdentityErrors(t *testing.T) {
 				t.Fatalf("callback: %s, %v", got, err)
 			}
 		})
+	}
+}
+
+func TestUnionIDGeneration(t *testing.T) {
+	ctx := t.Context()
+	k := openkey.Key{AccessKey: "ak", TenantID: "1", Binding: "fixture-binding", AppID: "wx1", OAuth: true, CallbackURL: "https://a.example/callback"}
+	p := &fakeProvider{auth: "https://auth.example"}
+	s := New(&memoryState{records: make(map[string][]byte)}, fakeKeys{keyA: k}, p, fakeIdentity{})
+	verifier := strings.Repeat("a", 43)
+	issue := func(rebind bool) *url.URL {
+		t.Helper()
+		link, err := s.Authorize(ctx, k, AuthorizeInput{State: "ok", Challenge: sha256Text(verifier), Method: "S256"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, _ := url.Parse(link.URL)
+		start, err := s.Start(ctx, u.Query().Get("ticket"), u.Host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rebind {
+			p.snapshot.BindingID = "4"
+		}
+		addr, err := s.Complete(ctx, CompleteInput{State: start.State, Code: "wc"}, start.Browser)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, _ = url.Parse(addr)
+		return u
+	}
+	legacy := issue(false).Query().Get("code")
+	p.snapshot = &provider.OpenAccount{State: "bound", BindingID: "1", OpenAppID: "wxOpen"}
+	if _, err := s.Exchange(ctx, k, legacy, verifier); !errors.Is(err, ErrGrant) {
+		t.Fatal("legacy grant accepted", err)
+	}
+	code := issue(false).Query().Get("code")
+	if code == "" {
+		t.Fatal("missing grant")
+	}
+	p.snapshot.BindingID = "2"
+	if _, err := s.Exchange(ctx, k, code, verifier); !errors.Is(err, ErrGrant) {
+		t.Fatal("rebound grant accepted", err)
+	}
+	if issue(true).Query().Get("error") != "temporarily_unavailable" {
+		t.Fatal("issued code for changed binding")
+	}
+	p.snapshot.State = "pending"
+	if issue(false).Query().Get("error") != "temporarily_unavailable" {
+		t.Fatal("issued code for pending binding")
+	}
+	p.snapshot = &provider.OpenAccount{State: "unbound", BindingID: "3"}
+	if id, err := s.Exchange(ctx, k, issue(false).Query().Get("code"), verifier); err != nil || id.UnionID != nil {
+		t.Fatal("unbound login", err)
 	}
 }

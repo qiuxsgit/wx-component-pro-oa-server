@@ -14,6 +14,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/cache"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/filestorage"
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/unionidentity"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/pkg/wxopen"
 )
 
@@ -46,6 +47,7 @@ type Scope struct {
 }
 
 type Deps struct {
+	Unions   *unionidentity.Store
 	Wx       *wxopen.Client
 	Tokens   TokenProvider
 	Profiles ProfileStore

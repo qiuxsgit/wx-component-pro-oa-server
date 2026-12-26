@@ -26,6 +26,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/officialreply"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/openkey"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/provider"
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/unionidentity"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/userapi"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/weboauth"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/pkg/wxopen"
@@ -89,8 +90,10 @@ func run(ctx context.Context) error {
 		counter := openkey.RedisCounter{Client: rdb}
 		ids := idgen.NewWithPrefix(counter, "wxcp:oa:idseq:", 1, 1)
 		locks := cache.Redis{Client: rdb}
+		unions := &unionidentity.Store{DB: db, IDs: ids}
 		content := officialcontent.New(officialcontent.Deps{
-			Wx: wxopen.NewClient(), Profiles: client, Tokens: provider.Tokens{Client: client}, Cache: locks,
+			Unions: unions,
+			Wx:     wxopen.NewClient(), Profiles: client, Tokens: provider.Tokens{Client: client}, Cache: locks,
 			Jobs: officialcontent.NewRepository(db, ids), Storage: filestorage.New(client),
 		})
 		images := officialcontent.NewImageJobs(content, client)
@@ -108,7 +111,7 @@ func run(ctx context.Context) error {
 			keys := openkey.New(openkey.SQLStore{DB: db, IDs: ids}, box, counter)
 			httpapi.RegisterKeys(operators, keys, client)
 			httpapi.RegisterJSSDK(handler, jssdk.Service{Platform: client, Tickets: jssdk.RedisTickets{Client: rdb}, Fetch: jssdk.WeChatTicketClient(), Keys: keys}, keys)
-			oauth := weboauth.New(weboauth.RedisStore{Client: rdb}, keys, client, weboauth.IdentitySQL{DB: db, IDs: ids})
+			oauth := weboauth.New(weboauth.RedisStore{Client: rdb}, keys, client, weboauth.IdentitySQL{Unions: unions, DB: db, IDs: ids})
 			httpapi.RegisterOAuth(handler, oauth, keys)
 		}
 	}

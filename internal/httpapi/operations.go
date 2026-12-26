@@ -69,7 +69,7 @@ func RegisterOperations(g *gin.RouterGroup, client *provider.Client, business ht
 			uid, _ := strconv.ParseInt(operator.OperatorID, 10, 64)
 			access := provider.Access{
 				TenantID: tid, UserID: uid, AppID: op.AppID, Actor: operator.Actor, Binding: op.Binding,
-				Permissions: operator.Permissions, FuncIDs: operator.FuncIDs, AIAvailable: operator.AIAvailable,
+				OpenAccount: operator.OpenAccount, Permissions: operator.Permissions, FuncIDs: operator.FuncIDs, AIAvailable: operator.AIAvailable,
 				Client: client, Session: op.Session, ServiceAccount: operator.ServiceAccount, Verified: operator.Verified,
 			}
 			if rel != "/content/ai" && !strings.HasPrefix(rel, "/content/ai/questions/") {

@@ -268,6 +268,21 @@ CREATE TABLE IF NOT EXISTS official_reply (
     UNIQUE KEY uk_official_reply_binding (authorizer_appid, ownership_binding)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS oa_union_identity (
+    id BIGINT NOT NULL PRIMARY KEY,
+    tenant_id BIGINT NOT NULL,
+    appid VARBINARY(32) NOT NULL,
+    ownership_binding VARBINARY(64) NOT NULL,
+    binding_id BIGINT NOT NULL,
+    open_appid VARBINARY(64) NOT NULL,
+    openid VARBINARY(128) NOT NULL,
+    unionid VARBINARY(128) NOT NULL,
+    source VARCHAR(16) NOT NULL,
+    conflict BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    UNIQUE KEY uk_oa_union_identity (binding_id,openid)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 -- 仅保留当前关注关系，取关事件单独匿名统计。
 CREATE TABLE IF NOT EXISTS official_fan (
     id BIGINT NOT NULL PRIMARY KEY,
@@ -276,6 +291,7 @@ CREATE TABLE IF NOT EXISTS official_fan (
     ownership_binding VARBINARY(64) NOT NULL,
     openid VARBINARY(128) NOT NULL,
     unionid VARBINARY(128) NOT NULL,
+    binding_id BIGINT NULL,
     remark VARCHAR(128) NOT NULL,
     wx_remark VARCHAR(128) NOT NULL,
     scene VARCHAR(64) NOT NULL,

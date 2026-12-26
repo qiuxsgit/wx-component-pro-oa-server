@@ -12,10 +12,12 @@ import (
 	"errors"
 	"net/url"
 	"regexp"
+	"strconv"
 	"time"
 
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/openkey"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/provider"
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/unionidentity"
 )
 
 var (
@@ -83,20 +85,22 @@ type CompleteInput struct {
 }
 
 type Identity struct {
+	scope   *unionidentity.Scope
 	AppID   string  `json:"appid"`
 	OpenID  string  `json:"openid"`
 	UnionID *string `json:"unionid"`
 }
 
 type pending struct {
-	AccessKey string
-	TenantID  string
-	AppID     string
-	Callback  string
-	State     string
-	Challenge string
-	Browser   string
-	Binding   string
+	OpenAccount *provider.OpenAccount
+	AccessKey   string
+	TenantID    string
+	AppID       string
+	Callback    string
+	State       string
+	Challenge   string
+	Browser     string
+	Binding     string
 }
 
 type grant struct {
@@ -176,6 +180,7 @@ func (s *Service) Start(ctx context.Context, ticket, host string) (StartResult, 
 	var stateBytes [32]byte
 	rand.Read(stateBytes[:])
 	state, browser := hex.EncodeToString(stateBytes[:]), opaque()
+	p.OpenAccount = authorization.OpenAccount
 	p.Browser = sha256Text(browser)
 	if err := s.put(ctx, "state:"+state, p, stateTTL); err != nil {
 		return StartResult{}, err
@@ -208,6 +213,9 @@ func (s *Service) Complete(ctx context.Context, in CompleteInput, browser string
 	if in.Code == "" || in.Code == "authdeny" {
 		return redirect(p, "error", "access_denied"), nil
 	}
+	if !validSnapshot(p.OpenAccount) {
+		return errorRedirect(p, provider.ErrUnavailable)
+	}
 	remote, err := s.wechat.ExchangeOAuth(ctx, p.TenantID, p.AppID, in.Code, p.Binding)
 	if err != nil {
 		return errorRedirect(p, err)
@@ -215,12 +223,31 @@ func (s *Service) Complete(ctx context.Context, in CompleteInput, browser string
 	if err := s.active(ctx, p); err != nil {
 		return errorRedirect(p, err)
 	}
+	if !p.OpenAccount.Same(remote.OpenAccount) {
+		return errorRedirect(p, provider.ErrUnavailable)
+	}
+	current, err := s.wechat.Account(ctx, p.TenantID, p.AppID, "oauth", p.Binding)
+	if err != nil {
+		return errorRedirect(p, err)
+	}
+	if !p.OpenAccount.Same(current.OpenAccount) {
+		return errorRedirect(p, provider.ErrUnavailable)
+	}
 	id := Identity{AppID: p.AppID, OpenID: remote.OpenID, UnionID: remote.UnionID}
 	if id.UnionID != nil && *id.UnionID == "" {
 		id.UnionID = nil
 	}
-	if err := s.users.Save(ctx, id); err != nil {
-		return redirect(p, "error", "server_error"), nil
+	if p.OpenAccount.Bound() {
+		tid, err := strconv.ParseInt(p.TenantID, 10, 64)
+		if err != nil {
+			return errorRedirect(p, err)
+		}
+		id.scope = &unionidentity.Scope{TenantID: tid, AppID: p.AppID, Ownership: p.Binding, BindingID: p.OpenAccount.BindingID, OpenAppID: p.OpenAccount.OpenAppID}
+	}
+	if p.OpenAccount.Legacy() || p.OpenAccount.Bound() {
+		if err := s.users.Save(ctx, id); err != nil {
+			return redirect(p, "error", "server_error"), nil
+		}
 	}
 	code := opaque()
 	p.Browser = ""
@@ -249,8 +276,12 @@ func (s *Service) Exchange(ctx context.Context, k openkey.Key, code, verifier st
 	if !sameKey(k, p) || subtle.ConstantTimeCompare([]byte(p.Challenge), []byte(sha256Text(verifier))) != 1 {
 		return Identity{}, ErrGrant
 	}
-	if _, err := s.wechat.Account(ctx, k.TenantID, k.AppID, "oauth", k.Binding); err != nil {
+	current, err := s.wechat.Account(ctx, k.TenantID, k.AppID, "oauth", k.Binding)
+	if err != nil {
 		return Identity{}, err
+	}
+	if !validSnapshot(current.OpenAccount) || !p.OpenAccount.Same(current.OpenAccount) {
+		return Identity{}, ErrGrant
 	}
 	if err := s.active(ctx, p); err != nil {
 		return Identity{}, err
@@ -259,6 +290,10 @@ func (s *Service) Exchange(ctx context.Context, k openkey.Key, code, verifier st
 		return Identity{}, err
 	}
 	return g.Identity, nil
+}
+
+func validSnapshot(o *provider.OpenAccount) bool {
+	return o.Legacy() || o.Bound() || o.State == "unbound" && o.BindingID != "" && o.OpenAppID == ""
 }
 
 func (s *Service) active(ctx context.Context, p pending) error {

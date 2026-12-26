@@ -23,7 +23,26 @@ func (g MCPGrant) Check(ctx context.Context, c *Client) error {
 	return c.call(ctx, "mcp-access", g, &struct{}{})
 }
 
+type OpenAccount struct {
+	State     string `json:"state"`
+	BindingID string `json:"binding_id"`
+	OpenAppID string `json:"open_appid"`
+}
+
+func (o *OpenAccount) Legacy() bool {
+	return o == nil || o.State == "unmanaged"
+}
+
+func (o *OpenAccount) Bound() bool {
+	return o != nil && o.State == "bound" && o.BindingID != "" && o.OpenAppID != ""
+}
+
+func (o *OpenAccount) Same(other *OpenAccount) bool {
+	return o.Legacy() && other.Legacy() || o != nil && other != nil && *o == *other
+}
+
 type Access struct {
+	OpenAccount              *OpenAccount
 	MCP                      *MCPGrant
 	TenantID, UserID         int64
 	AppID, Actor, Binding    string
@@ -53,7 +72,7 @@ func (c *Client) AccountAccess(ctx context.Context, tenantID int64, appID, bindi
 	if err != nil {
 		return Access{}, err
 	}
-	return Access{Client: c, TenantID: tenantID, AppID: appID, Binding: binding, FuncIDs: info.FuncIDs, ServiceAccount: info.ServiceAccount, Verified: info.Verified}, nil
+	return Access{OpenAccount: info.OpenAccount, Client: c, TenantID: tenantID, AppID: appID, Binding: binding, FuncIDs: info.FuncIDs, ServiceAccount: info.ServiceAccount, Verified: info.Verified}, nil
 }
 
 // TaskAccess retrieves the creator's current rights without storing or renewing a session.
@@ -75,7 +94,7 @@ func (c *Client) TaskAccess(ctx context.Context, tenantID, userID int64, appID, 
 	}
 	return Access{
 		Client: c, TenantID: tenantID, UserID: userID, AppID: appID, Binding: binding, Actor: op.Actor, task: true,
-		Permissions: op.Permissions, FuncIDs: op.FuncIDs, ServiceAccount: op.ServiceAccount, Verified: op.Verified,
+		OpenAccount: op.OpenAccount, Permissions: op.Permissions, FuncIDs: op.FuncIDs, ServiceAccount: op.ServiceAccount, Verified: op.Verified,
 	}, nil
 }
 

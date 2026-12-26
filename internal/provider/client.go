@@ -82,20 +82,21 @@ type Account struct {
 }
 
 type Operator struct {
-	ServiceAccount bool      `json:"service_account"`
-	Verified       bool      `json:"verified"`
-	Nickname       string    `json:"nickname"`
-	PhoneMasked    string    `json:"phone_masked"`
-	WorkspaceName  string    `json:"workspace_name"`
-	Actor          string    `json:"actor"`
-	Permissions    []string  `json:"permissions"`
-	FuncIDs        []int     `json:"func_ids"`
-	AIAvailable    bool      `json:"ai_available"`
-	OperatorID     string    `json:"operator_id"`
-	SessionMaxAge  int       `json:"session_max_age,omitempty"`
-	Binding        string    `json:"binding,omitempty"`
-	CanManageKeys  bool      `json:"can_manage_keys"`
-	Accounts       []Account `json:"accounts"`
+	OpenAccount    *OpenAccount `json:"open_account,omitempty"`
+	ServiceAccount bool         `json:"service_account"`
+	Verified       bool         `json:"verified"`
+	Nickname       string       `json:"nickname"`
+	PhoneMasked    string       `json:"phone_masked"`
+	WorkspaceName  string       `json:"workspace_name"`
+	Actor          string       `json:"actor"`
+	Permissions    []string     `json:"permissions"`
+	FuncIDs        []int        `json:"func_ids"`
+	AIAvailable    bool         `json:"ai_available"`
+	OperatorID     string       `json:"operator_id"`
+	SessionMaxAge  int          `json:"session_max_age,omitempty"`
+	Binding        string       `json:"binding,omitempty"`
+	CanManageKeys  bool         `json:"can_manage_keys"`
+	Accounts       []Account    `json:"accounts"`
 }
 
 type scope struct {
@@ -138,11 +139,12 @@ func (c *Client) Session(ctx context.Context, tid, appID, session string) (Opera
 }
 
 type Authorization struct {
-	FuncIDs        []int  `json:"func_ids,omitempty"`
-	ServiceAccount bool   `json:"service_account,omitempty"`
-	Verified       bool   `json:"verified,omitempty"`
-	ComponentAppID string `json:"component_appid"`
-	Binding        string `json:"binding"`
+	OpenAccount    *OpenAccount `json:"open_account,omitempty"`
+	FuncIDs        []int        `json:"func_ids,omitempty"`
+	ServiceAccount bool         `json:"service_account,omitempty"`
+	Verified       bool         `json:"verified,omitempty"`
+	ComponentAppID string       `json:"component_appid"`
+	Binding        string       `json:"binding"`
 }
 
 func (c *Client) Account(ctx context.Context, tid, appID, capability, binding string) (Authorization, error) {
@@ -166,8 +168,9 @@ func (c *Client) Token(ctx context.Context, tid, appID, binding string) (string,
 }
 
 type Identity struct {
-	OpenID  string  `json:"openid"`
-	UnionID *string `json:"unionid"`
+	OpenAccount *OpenAccount `json:"open_account,omitempty"`
+	OpenID      string       `json:"openid"`
+	UnionID     *string      `json:"unionid"`
 }
 
 func (c *Client) ExchangeOAuth(ctx context.Context, tid, appID, code, binding string) (Identity, error) {

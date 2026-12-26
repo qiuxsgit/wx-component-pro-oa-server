@@ -10,19 +10,44 @@ import (
 	"github.com/go-sql-driver/mysql"
 
 	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/unionidentity"
 )
 
 var errUnionIDConflict = errors.New("oauth: conflicting UnionID")
 
 type IdentitySQL struct {
-	DB  *sql.DB
-	IDs *idgen.Generator
+	Unions *unionidentity.Store
+	DB     *sql.DB
+	IDs    *idgen.Generator
 }
 
 // Save never replaces a known UnionID with missing data or a different UnionID.
 func (r IdentitySQL) Save(ctx context.Context, id Identity) error {
 	if id.OpenID == "" || len(id.OpenID) > 128 || id.UnionID != nil && len(*id.UnionID) > 128 {
 		return errors.New("oauth: invalid WeChat identity")
+	}
+	if id.scope != nil {
+		if id.UnionID == nil {
+			// Reject known conflicts without filling a missing UnionID.
+			_, err := r.Unions.Lookup(ctx, *id.scope, id.OpenID)
+			return err
+		}
+		tx, err := r.DB.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback() //nolint:errcheck // No-op after commit.
+		conflict, err := r.Unions.Save(ctx, tx, unionidentity.Row{Scope: *id.scope, OpenID: id.OpenID, UnionID: *id.UnionID, Source: "oauth"})
+		if err != nil {
+			return err
+		}
+		if err = tx.Commit(); err != nil {
+			return err
+		}
+		if conflict {
+			return unionidentity.ErrConflict
+		}
+		return nil
 	}
 	for attempt := range 2 {
 		err := r.save(ctx, id)
