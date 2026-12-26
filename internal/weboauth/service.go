@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/openkey"
@@ -234,7 +235,7 @@ func (s *Service) Complete(ctx context.Context, in CompleteInput, browser string
 		return errorRedirect(p, provider.ErrUnavailable)
 	}
 	id := Identity{AppID: p.AppID, OpenID: remote.OpenID, UnionID: remote.UnionID}
-	if id.UnionID != nil && *id.UnionID == "" {
+	if id.UnionID != nil && strings.TrimSpace(*id.UnionID) == "" {
 		id.UnionID = nil
 	}
 	if p.OpenAccount.Bound() {

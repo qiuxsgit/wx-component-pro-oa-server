@@ -121,6 +121,7 @@ func TestOAuthFlow(t *testing.T) {
 
 type fakeProvider struct {
 	snapshot  *provider.OpenAccount
+	unionID   *string
 	exchanges int
 	auth      string
 }
@@ -134,7 +135,7 @@ func (p *fakeProvider) Account(context.Context, string, string, string, string) 
 }
 func (f *fakeProvider) ExchangeOAuth(context.Context, string, string, string, string) (provider.Identity, error) {
 	f.exchanges++
-	return provider.Identity{OpenAccount: f.snapshot, OpenID: "OpenID"}, nil
+	return provider.Identity{OpenAccount: f.snapshot, OpenID: "OpenID", UnionID: f.unionID}, nil
 }
 
 type fakeIdentity struct{}
@@ -249,6 +250,16 @@ func TestUnionIDGeneration(t *testing.T) {
 	if _, err := s.Exchange(ctx, k, legacy, verifier); !errors.Is(err, ErrGrant) {
 		t.Fatal("legacy grant accepted", err)
 	}
+	t.Run("bound whitespace UnionID", func(t *testing.T) {
+		blank := " \t "
+		p.unionID = &blank
+		defer func() { p.unionID = nil }()
+		code := issue(false).Query().Get("code")
+		id, err := s.Exchange(ctx, k, code, verifier)
+		if err != nil || id.OpenID != "OpenID" || id.UnionID != nil {
+			t.Fatal("bound login with blank UnionID", err)
+		}
+	})
 	code := issue(false).Query().Get("code")
 	if code == "" {
 		t.Fatal("missing grant")
