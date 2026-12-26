@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 
 	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
 )
@@ -53,6 +54,9 @@ func (s *Store) Lookup(ctx context.Context, scope Scope, openID string) (string,
 func (s *Store) Save(ctx context.Context, tx *sql.Tx, row Row) (bool, error) {
 	if row.UnionID == "" {
 		return false, nil
+	}
+	if strings.TrimSpace(row.UnionID) == "" {
+		return false, errors.New("无效的微信身份信息")
 	}
 	args := row.args(row.OpenID)
 	var value string

@@ -51,3 +51,10 @@ func TestUnionIDConflict(t *testing.T) {
 		t.Fatal("stale mapping", err)
 	}
 }
+
+func TestUnionIDWhitespace(t *testing.T) {
+	store := Store{}
+	if _, err := store.Save(t.Context(), nil, Row{OpenID: "o", UnionID: " \t"}); err == nil {
+		t.Fatal("accepted blank UnionID")
+	}
+}

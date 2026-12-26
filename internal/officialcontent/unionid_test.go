@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"gitee.com/qiuxsgit/wx-component-pro-common/idgen"
@@ -64,6 +65,7 @@ func TestUnionIDLookup(t *testing.T) {
 		{"save", "", good, "U", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
 			a, err := client.AccountAccess(t.Context(), 17, "wx1", "11")
 			if err != nil {
 				t.Fatal(err)
@@ -79,6 +81,7 @@ func TestUnionIDLookup(t *testing.T) {
 				a.FuncIDs = []int{100}
 			}
 			wx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
 				if tc.profile == "" || r.URL.Path != "/cgi-bin/user/info" || r.URL.Query().Get("openid") != "o" {
 					t.Error("unexpected WeChat call")
 				}
@@ -90,6 +93,9 @@ func TestUnionIDLookup(t *testing.T) {
 			defer db.Close() //nolint:errcheck // Test fixture.
 			s := New(Deps{Unions: &unionidentity.Store{DB: db, IDs: idgen.New(fixture, 1, 1)}, Tokens: publishTestAccount{}, Wx: wxopen.NewClient(wxopen.WithBaseURL(wx.URL))})
 			got, err := s.LookupUnionID(provider.WithAccess(t.Context(), a), Scope{TenantID: 17, AppID: "wx1"}, "o")
+			if tc.profile != "" && calls.Load() != 1 {
+				t.Fatalf("WeChat calls = %d, want 1", calls.Load())
+			}
 			wantStored := tc.local
 			if tc.name == "save" {
 				wantStored = "U"

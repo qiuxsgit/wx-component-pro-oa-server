@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -70,8 +71,10 @@ func TestUnionIDContract(t *testing.T) {
 		{"backToA", `,"open_account":{"state":"bound","binding_id":"503","open_appid":"wxA"}`, "", `{"status":"changed"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/cgi-bin/user/info" {
+					calls.Add(1)
 					if tc.profile == "" || r.URL.Query().Get("openid") != "o2" {
 						t.Error("unexpected WeChat lookup")
 					}
@@ -104,6 +107,9 @@ func TestUnionIDContract(t *testing.T) {
 			replay.Header = req.Header.Clone()
 			w := httptest.NewRecorder()
 			router.ServeHTTP(w, req)
+			if tc.profile != "" && calls.Load() != 1 {
+				t.Fatalf("WeChat calls = %d, want 1", calls.Load())
+			}
 			if w.Code != 200 || w.Body.String() != tc.want {
 				t.Fatal(w.Code, w.Body)
 			}
