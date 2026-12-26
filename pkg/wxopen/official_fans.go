@@ -40,9 +40,29 @@ func (c *Client) FanPage(ctx context.Context, token, cursor string) (FanPage, er
 }
 
 func (c *Client) FanProfile(ctx context.Context, token, id string) (FanProfile, error) {
+	p, err := c.fanProfile(ctx, token, id)
+	if err == nil && p.OpenID != id {
+		return p, errors.New("微信未确认关注状态")
+	}
+	return p, err
+}
+
+// FanUnionID allows WeChat to omit the OpenID when the user is not subscribed.
+func (c *Client) FanUnionID(ctx context.Context, token, id string) (string, error) {
+	p, err := c.fanProfile(ctx, token, id)
+	if err != nil || *p.Subscribe == 0 {
+		return "", err
+	}
+	if p.OpenID != id {
+		return "", errors.New("微信用户不匹配")
+	}
+	return p.UnionID, nil
+}
+
+func (c *Client) fanProfile(ctx context.Context, token, id string) (FanProfile, error) {
 	var p FanProfile
 	err := c.GetJSON(ctx, "/cgi-bin/user/info", url.Values{"access_token": {token}, "openid": {id}, "lang": {"zh_CN"}}, &p)
-	if err == nil && (p.Subscribe == nil || (*p.Subscribe != 0 && *p.Subscribe != 1) || p.OpenID != id) {
+	if err == nil && (p.Subscribe == nil || (*p.Subscribe != 0 && *p.Subscribe != 1)) {
 		err = errors.New("微信未确认关注状态")
 	}
 	return p, err

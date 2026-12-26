@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/officialmenu"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/officialreply"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/provider"
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/unionidentity"
 	"github.com/gin-gonic/gin"
 )
 
@@ -45,6 +47,9 @@ func RegisterInternal(r *gin.Engine, key, secret string, mc cache.Cache, content
 	if len(menu) > 0 {
 		g.POST("/mcp", mcpHandler(content, menu[0], replies, client))
 	}
+	g.POST("/unionid", signedHandler(func(ctx context.Context, in unionRequest) (any, error) {
+		return lookupUnionID(ctx, client, content, in)
+	}))
 	g.POST("/publish", signedHandler(func(ctx context.Context, in callback.Message) (any, error) {
 		if in.AuthorizerAppid == "" || len(in.Raw) == 0 {
 			return nil, officialcontent.ErrNotFound
@@ -90,5 +95,43 @@ func signedHandler[T any](handle func(context.Context, T) (any, error)) gin.Hand
 			return
 		}
 		c.JSON(200, data)
+	}
+}
+
+type unionRequest struct {
+	TenantID  int64  `json:"tenant_id,string"`
+	AppID     string `json:"appid"`
+	Ownership string `json:"ownership_binding"`
+	BindingID string `json:"binding_id"`
+	OpenAppID string `json:"open_appid"`
+	OpenID    string `json:"openid"`
+}
+
+func lookupUnionID(ctx context.Context, client *provider.Client, content *officialcontent.Service, in unionRequest) (any, error) {
+	if in.TenantID <= 0 || in.AppID == "" || in.Ownership == "" || in.BindingID == "" || in.OpenAppID == "" || in.OpenID == "" {
+		return gin.H{"status": "forbidden"}, nil
+	}
+	a, err := client.AccountAccess(ctx, in.TenantID, in.AppID, in.Ownership)
+	var value string
+	if err == nil {
+		o := a.OpenAccount
+		if !o.Bound() || o.BindingID != in.BindingID || o.OpenAppID != in.OpenAppID {
+			return gin.H{"status": "changed"}, nil
+		}
+		value, err = content.LookupUnionID(provider.WithAccess(ctx, a), officialcontent.Scope{TenantID: in.TenantID, AppID: in.AppID}, in.OpenID)
+	}
+	switch {
+	case errors.Is(err, provider.ErrForbidden), errors.Is(err, officialcontent.ErrPermission):
+		return gin.H{"status": "forbidden"}, nil
+	case errors.Is(err, officialcontent.ErrUnionBindingChanged):
+		return gin.H{"status": "changed"}, nil
+	case errors.Is(err, unionidentity.ErrConflict):
+		return gin.H{"status": "conflict"}, nil
+	case err != nil:
+		return nil, err
+	case value == "":
+		return gin.H{"status": "missing"}, nil
+	default:
+		return gin.H{"status": "found", "unionid": value}, nil
 	}
 }
