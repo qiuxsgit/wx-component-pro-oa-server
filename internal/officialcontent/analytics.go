@@ -48,6 +48,9 @@ type MassStats struct {
 	} `json:"batches"`
 }
 type statsDay struct {
+	Fans         []wxopen.AnalyticsRow `json:",omitempty"`
+	FanDelay     bool                  `json:",omitempty"`
+	ArticleDelay *bool                 `json:",omitempty"`
 	Summary      *wxopen.Metrics
 	SummaryDelay bool
 	Articles     map[string]ArticleStats
@@ -67,9 +70,9 @@ func analyticsBlocked(a provider.Access) string {
 
 const statsWhere = "tenant_id=? AND appid=? AND ownership_binding=?"
 
-func (s *Service) statsCache(ctx context.Context, scope Scope, end time.Time) (map[string]statsDay, bool, string, error) {
+func (s *Service) statsCache(ctx context.Context, scope Scope, begin, end time.Time) (map[string]statsDay, bool, string, error) {
 	rows, err := s.Jobs.db.QueryContext(ctx, `SELECT ref_date,payload,COALESCE(running_until>UTC_TIMESTAMP(),0),last_error FROM official_analytics_day WHERE `+statsWhere+` AND ref_date BETWEEN ? AND ? ORDER BY ref_date DESC`,
-		scope.TenantID, scope.AppID, provider.Current(ctx).Binding, end.AddDate(0, 0, -59).Format(time.DateOnly), end.Format(time.DateOnly))
+		scope.TenantID, scope.AppID, provider.Current(ctx).Binding, begin.Format(time.DateOnly), end.Format(time.DateOnly))
 	if err != nil {
 		return nil, false, "", err
 	}
@@ -100,7 +103,7 @@ func (s *Service) statsCache(ctx context.Context, scope Scope, end time.Time) (m
 func (s *Service) Analytics(ctx context.Context, scope Scope) (AnalyticsReport, error) {
 	end := time.Now().In(statsZone).AddDate(0, 0, -1)
 	r := AnalyticsReport{End: end.Format(time.DateOnly), Days: map[string]*wxopen.Metrics{}, Articles: []ArticleStats{}, Mass: []MassStats{}, Blocked: analyticsBlocked(provider.Current(ctx))}
-	days, running, message, err := s.statsCache(ctx, scope, end)
+	days, running, message, err := s.statsCache(ctx, scope, end.AddDate(0, 0, -59), end)
 	if err != nil {
 		return r, err
 	}
@@ -116,7 +119,7 @@ func (s *Service) Analytics(ctx context.Context, scope Scope) (AnalyticsReport, 
 			continue
 		}
 		r.Missing = r.Missing || d.Summary == nil || d.Trend == nil || d.Articles == nil
-		r.Delayed = r.Delayed || d.Delayed || d.SummaryDelay
+		r.Delayed = r.Delayed || d.Delayed || d.SummaryDelay || d.ArticleDelay != nil && *d.ArticleDelay
 		for id, a := range d.Articles {
 			if prior, ok := articles[id]; !ok || a.Total.Date >= prior.Total.Date {
 				articles[id] = a

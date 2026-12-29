@@ -124,3 +124,25 @@ func TestAnalyticsDelayedRefreshKeepsConfirmedTrend(t *testing.T) {
 		t.Fatalf("lost confirmed data: %+v %v", day, err)
 	}
 }
+
+func TestAnalyticsDelayedRefreshAcceptsConfirmedZero(t *testing.T) {
+	const date = "2026-06-01"
+	old, zero := 30, 0
+	day := statsDay{
+		Summary:  &wxopen.Metrics{Read: &old},
+		Articles: map[string]ArticleStats{"9": {MsgID: "9", Date: date, Title: "标题", Total: wxopen.Metrics{Date: date, Read: &old}}},
+	}
+	row := wxopen.AnalyticsRow{Date: date, MsgID: "9"}
+	day.mergeSummary(&wxopen.Metrics{}, false)
+	day.mergeArticleTotals(date, date, []wxopen.AnalyticsRow{row}, false)
+	if !day.SummaryDelay || day.ArticleDelay == nil || !*day.ArticleDelay || day.Articles["9"].Total.Read == nil || *day.Articles["9"].Total.Read != old || day.Summary.Read == nil || *day.Summary.Read != old {
+		t.Fatal(day)
+	}
+	row.Totals = []wxopen.Metrics{{Date: date, Read: &zero}}
+	day.mergeSummary(&wxopen.Metrics{Read: &zero}, false)
+	day.mergeArticleTotals(date, date, []wxopen.AnalyticsRow{row}, false)
+	item := day.Articles["9"]
+	if day.SummaryDelay || day.ArticleDelay == nil || *day.ArticleDelay || item.Title != "标题" || item.Total.Read == nil || *item.Total.Read != 0 || day.Summary.Read == nil || *day.Summary.Read != 0 {
+		t.Fatal(day)
+	}
+}

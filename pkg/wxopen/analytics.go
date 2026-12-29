@@ -25,6 +25,9 @@ type ReadSource struct {
 	Count *int   `json:"user_count"`
 }
 type AnalyticsRow struct {
+	UserSource  *int      `json:"user_source,omitempty"`
+	NewUser     *int      `json:"new_user,omitempty"`
+	CancelUser  *int      `json:"cancel_user,omitempty"`
 	Date        string    `json:"ref_date"`
 	MsgID       string    `json:"msgid"`
 	Title       string    `json:"title"`

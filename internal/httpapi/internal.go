@@ -47,6 +47,7 @@ func RegisterInternal(r *gin.Engine, key, secret string, mc cache.Cache, content
 	if len(menu) > 0 {
 		g.POST("/mcp", mcpHandler(content, menu[0], replies, client))
 	}
+	g.POST("/analytics", analyticsHandler(content, client))
 	g.POST("/unionid", signedHandler(func(ctx context.Context, in unionRequest) (any, error) {
 		return lookupUnionID(ctx, client, content, in)
 	}))

@@ -26,27 +26,9 @@ func (s *Service) startAnalytics(ctx context.Context, scope Scope, async bool) e
 		return InputError(msg)
 	}
 	end := time.Now().In(statsZone).AddDate(0, 0, -1)
-	args := []any{scope.TenantID, scope.AppID, a.Binding, end.Format(time.DateOnly)}
-	id, err := s.Jobs.ids.Next(ctx, "official_analytics_day")
+	release, err := s.claimAnalytics(ctx, scope, end)
 	if err != nil {
 		return err
-	}
-	_, err = s.Jobs.db.ExecContext(ctx, `INSERT INTO official_analytics_day(tenant_id,appid,ownership_binding,ref_date,id,payload)
- VALUES(?,?,?,?,?,'{}') ON DUPLICATE KEY UPDATE id=id`, append(args, id)...)
-	if err != nil {
-		return err
-	}
-	res, err := s.Jobs.db.ExecContext(ctx, `UPDATE official_analytics_day SET running_until=UTC_TIMESTAMP()+INTERVAL 6 MINUTE,last_error=''
- WHERE `+statsWhere+` AND ref_date=? AND (running_until IS NULL OR running_until<=UTC_TIMESTAMP())`, args...)
-	if err != nil {
-		return err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return InputError("该公众号统计正在同步，请稍后查看")
 	}
 	run := func(ctx context.Context) error {
 		work, cancel := context.WithTimeout(ctx, 5*time.Minute)
@@ -60,10 +42,7 @@ func (s *Service) startAnalytics(ctx context.Context, scope Scope, async bool) e
 				msg = fmt.Sprintf("微信统计同步失败（%d），请核对账号授权和接口额度后重试", wxErr.ErrCode)
 			}
 		}
-		cleanup, done := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer done()
-		_, saveErr := s.Jobs.db.ExecContext(cleanup, "UPDATE official_analytics_day SET running_until=NULL,last_error=? WHERE "+statsWhere+" AND ref_date=?", append([]any{msg}, args...)...)
-		return errors.Join(err, saveErr)
+		return errors.Join(err, release(&msg))
 	}
 	if async {
 		go func() { _ = run(context.WithoutCancel(ctx)) }()
@@ -72,8 +51,41 @@ func (s *Service) startAnalytics(ctx context.Context, scope Scope, async bool) e
 	return run(ctx)
 }
 
+// All writers share yesterday's lease, even when updating earlier dates.
+// A partial export must leave the OA report's last refresh error intact.
+func (s *Service) claimAnalytics(ctx context.Context, scope Scope, end time.Time) (func(*string) error, error) {
+	args := []any{scope.TenantID, scope.AppID, provider.Current(ctx).Binding, end.Format(time.DateOnly)}
+	id, err := s.Jobs.ids.Next(ctx, "official_analytics_day")
+	if err != nil {
+		return nil, err
+	}
+	_, err = s.Jobs.db.ExecContext(ctx, `INSERT INTO official_analytics_day(tenant_id,appid,ownership_binding,ref_date,id,payload)
+ VALUES(?,?,?,?,?,'{}') ON DUPLICATE KEY UPDATE id=id`, append(args, id)...)
+	if err != nil {
+		return nil, err
+	}
+	res, err := s.Jobs.db.ExecContext(ctx, `UPDATE official_analytics_day SET running_until=UTC_TIMESTAMP()+INTERVAL 6 MINUTE
+ WHERE `+statsWhere+` AND ref_date=? AND (running_until IS NULL OR running_until<=UTC_TIMESTAMP())`, args...)
+	if err != nil {
+		return nil, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	if n == 0 {
+		return nil, InputError("该公众号统计正在同步，请稍后查看")
+	}
+	return func(message *string) error {
+		cleanup, done := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer done()
+		_, err := s.Jobs.db.ExecContext(cleanup, "UPDATE official_analytics_day SET running_until=NULL,last_error=COALESCE(?,last_error) WHERE "+statsWhere+" AND ref_date=?", append([]any{message}, args...)...)
+		return err
+	}, nil
+}
+
 func (s *Service) pullAnalytics(ctx context.Context, scope Scope, end time.Time) error {
-	days, _, _, err := s.statsCache(ctx, scope, end)
+	days, _, _, err := s.statsCache(ctx, scope, end.AddDate(0, 0, -59), end)
 	if err != nil {
 		return err
 	}
@@ -102,10 +114,7 @@ func (s *Service) pullAnalytics(ctx context.Context, scope Scope, end time.Time)
 		for i := range 30 {
 			date := last.AddDate(0, 0, -i).Format(time.DateOnly)
 			day := days[date]
-			day.SummaryDelay = summary.Delayed() || summaries[date] == nil && day.Summary != nil
-			if summaries[date] != nil {
-				day.Summary = summaries[date]
-			}
+			day.mergeSummary(summaries[date], summary.Delayed())
 			// Re-fetch the latest cumulative snapshot for every publication day.
 			// Daily read/share history is immutable unless delayed or still missing.
 			if offset == 0 {
@@ -120,17 +129,7 @@ func (s *Service) pullAnalytics(ctx context.Context, scope Scope, end time.Time)
 					}
 				}
 			}
-			data, err := json.Marshal(day)
-			if err != nil {
-				return err
-			}
-			id, err := s.Jobs.ids.Next(ctx, "official_analytics_day")
-			if err != nil {
-				return err
-			}
-			_, err = s.Jobs.db.ExecContext(ctx, `INSERT INTO official_analytics_day(id,tenant_id,appid,ownership_binding,ref_date,payload)
-    VALUES(?,?,?,?,?,?) ON DUPLICATE KEY UPDATE payload=?`, id, scope.TenantID, scope.AppID, provider.Current(ctx).Binding, date, data, data)
-			if err != nil {
+			if err = s.saveStatsDay(ctx, scope, date, day); err != nil {
 				return err
 			}
 		}
@@ -138,32 +137,29 @@ func (s *Service) pullAnalytics(ctx context.Context, scope Scope, end time.Time)
 	return firstErr
 }
 
+func (s *Service) saveStatsDay(ctx context.Context, scope Scope, date string, day statsDay) error {
+	data, err := json.Marshal(day)
+	if err != nil {
+		return err
+	}
+	id, err := s.Jobs.ids.Next(ctx, "official_analytics_day")
+	if err != nil {
+		return err
+	}
+	_, err = s.Jobs.db.ExecContext(ctx, `INSERT INTO official_analytics_day(id,tenant_id,appid,ownership_binding,ref_date,payload)
+    VALUES(?,?,?,?,?,?) ON DUPLICATE KEY UPDATE payload=?`, id, scope.TenantID, scope.AppID, provider.Current(ctx).Binding, date, data, data)
+	return err
+}
+
 func (d *statsDay) pullArticles(date, last string, fetch func(string, string, string) (wxopen.AnalyticsResult, error)) error {
 	delayed := false
-	if d.Articles == nil || len(d.Articles) > 0 || d.Delayed || date == last || d.Summary != nil && d.Summary.Posts != nil && *d.Summary.Posts > 0 {
+	if d.Articles == nil || len(d.Articles) > 0 || d.Delayed || d.ArticleDelay != nil && *d.ArticleDelay || date == last || d.Summary != nil && d.Summary.Posts != nil && *d.Summary.Posts > 0 {
 		result, err := fetch("getarticletotaldetail", date, date)
 		if err != nil {
 			return err
 		}
 		delayed = result.Delayed()
-		if d.Articles == nil {
-			d.Articles = map[string]ArticleStats{}
-		}
-		for _, row := range result.List {
-			if row.Date != date || row.MsgID == "" {
-				continue
-			}
-			a, exists := d.Articles[row.MsgID]
-			if !exists {
-				a = ArticleStats{MsgID: row.MsgID, Date: date, Title: row.Title, PublishType: row.PublishType}
-			}
-			for _, total := range row.Totals {
-				if total.Date >= date && total.Date <= last && total.Date >= a.Total.Date {
-					a.Total = total
-				}
-			}
-			d.Articles[row.MsgID] = a
-		}
+		d.mergeArticleTotals(date, last, result.List, delayed)
 	}
 	if d.Trend == nil || d.Delayed || date == last {
 		trend := map[string]trendPoint{}
@@ -202,4 +198,61 @@ func (d *statsDay) pullArticles(date, last string, fetch func(string, string, st
 	}
 	d.Delayed = delayed
 	return nil
+}
+
+func (d *statsDay) mergeSummary(detail *wxopen.Metrics, delayed bool) {
+	present := detail != nil && (detail.Read != nil || detail.Share != nil || len(detail.Sources) > 0 || detail.Collect != nil || detail.Comments != nil || detail.Posts != nil)
+	d.SummaryDelay = delayed || !present && d.Summary != nil
+	if !delayed && present {
+		d.Summary = detail
+	}
+}
+
+func (a ArticleStats) hasTotal() bool {
+	return a.Total.Date != "" && (a.Total.Read != nil || a.Total.Share != nil || a.Total.Finish != nil)
+}
+
+func (d *statsDay) mergeArticleTotals(date, last string, rows []wxopen.AnalyticsRow, delayed bool) {
+	d.ArticleDelay = &delayed
+	if delayed {
+		return
+	}
+	first, _ := time.Parse(time.DateOnly, date)
+	last = min(last, first.AddDate(0, 0, 29).Format(time.DateOnly))
+	// Validate the complete publication day before replacing its last good ranking.
+	fresh := make(map[string]ArticleStats, len(rows))
+	for _, row := range rows {
+		if row.Date != date || row.MsgID == "" {
+			continue
+		}
+		a, exists := fresh[row.MsgID]
+		if !exists {
+			a = ArticleStats{MsgID: row.MsgID, Date: date, Title: row.Title, PublishType: row.PublishType}
+			if a.Title == "" {
+				a.Title = d.Articles[row.MsgID].Title
+			}
+			if a.PublishType == nil {
+				a.PublishType = d.Articles[row.MsgID].PublishType
+			}
+		}
+		for _, total := range row.Totals {
+			if total.Date >= date && total.Date <= last && total.Date >= a.Total.Date {
+				a.Total = total
+			}
+		}
+		fresh[row.MsgID] = a
+	}
+	for id, prior := range d.Articles {
+		if current, ok := fresh[id]; !ok || current.Total.Date < prior.Total.Date {
+			delayed = true
+			return
+		}
+	}
+	for _, a := range fresh {
+		if !a.hasTotal() {
+			delayed = true
+			return
+		}
+	}
+	d.Articles = fresh
 }
