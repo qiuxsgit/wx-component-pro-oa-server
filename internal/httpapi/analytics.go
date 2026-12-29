@@ -34,8 +34,10 @@ func analyticsHandler(content *officialcontent.Service, client *provider.Client)
 			return
 		}
 		ctx := c.Request.Context()
+		stage := "account"
 		access, err := client.AccountAccess(ctx, in.TenantID, in.AppID, in.Binding)
 		if err == nil {
+			stage = "export"
 			scope := officialcontent.Scope{TenantID: in.TenantID, AppID: in.AppID}
 			var days []officialcontent.AnalyticsDay
 			days, err = content.ExportAnalytics(provider.WithAccess(ctx, access), scope, begin, end, in.Refresh)
@@ -43,6 +45,12 @@ func analyticsHandler(content *officialcontent.Service, client *provider.Client)
 				c.JSON(http.StatusOK, gin.H{"days": days})
 				return
 			}
+		}
+		c.Header("X-Analytics-Stage", stage)
+		var busy officialcontent.InputError
+		if errors.As(err, &busy) {
+			c.AbortWithStatus(http.StatusConflict)
+			return
 		}
 		if errors.Is(err, provider.ErrForbidden) {
 			c.AbortWithStatus(http.StatusForbidden)

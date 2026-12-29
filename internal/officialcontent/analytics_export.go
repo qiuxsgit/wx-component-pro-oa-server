@@ -14,6 +14,7 @@ import (
 )
 
 type AnalyticsDay struct {
+	Code   int                        `json:"wx_code,omitempty"`
 	Date   string                     `json:"date"`
 	Kind   string                     `json:"kind"`
 	State  string                     `json:"state"`
@@ -69,7 +70,7 @@ func (s *Service) ExportAnalytics(ctx context.Context, scope Scope, begin, end t
 			row := AnalyticsDay{Date: date, Kind: kind, State: "blocked"}
 			if kind == "fans" && fans || kind != "fans" && content {
 				result := results[kind+date]
-				row.State = result.state
+				row.State, row.Code = result.state, result.code
 				if refresh && (row.State == "" || row.State == "delayed") {
 					d.applyExport(kind, date, yesterday.Format(time.DateOnly), result)
 					changed = true
@@ -90,6 +91,7 @@ func (s *Service) ExportAnalytics(ctx context.Context, scope Scope, begin, end t
 }
 
 type exportResult struct {
+	code  int
 	rows  []wxopen.AnalyticsRow
 	state string
 }
@@ -136,6 +138,7 @@ func (s *Service) fetchExport(ctx context.Context, scope Scope, begin, end time.
 			continue
 		}
 		state := ""
+		code := 0
 		for start := begin; !start.After(end); start = start.AddDate(0, 0, part.span) {
 			last := start.AddDate(0, 0, part.span-1)
 			if last.After(end) {
@@ -143,6 +146,7 @@ func (s *Service) fetchExport(ctx context.Context, scope Scope, begin, end time.
 			}
 			var result wxopen.AnalyticsResult
 			if refreshErr != nil {
+				code = 0
 				state = "error"
 			} else if state != "limited" {
 				fetch := func() (wxopen.AnalyticsResult, error) {
@@ -159,6 +163,11 @@ func (s *Service) fetchExport(ctx context.Context, scope Scope, begin, end time.
 					}
 				}
 				state = exportState(result, err)
+				code = 0
+				var api *wxopen.APIError
+				if errors.As(err, &api) {
+					code = api.ErrCode
+				}
 			}
 			byDate := map[string][]wxopen.AnalyticsRow{}
 			for _, row := range result.List {
@@ -166,7 +175,7 @@ func (s *Service) fetchExport(ctx context.Context, scope Scope, begin, end time.
 			}
 			for t := start; !t.After(last); t = t.AddDate(0, 0, 1) {
 				date := t.Format(time.DateOnly)
-				row := exportResult{rows: byDate[date], state: state}
+				row := exportResult{rows: byDate[date], state: state, code: code}
 				if state == "limited" {
 					row.state = "error"
 				}
@@ -185,7 +194,7 @@ func exportState(result wxopen.AnalyticsResult, err error) string {
 			return "delayed"
 		case 45009:
 			return "limited"
-		case 48001:
+		case 48001, 48004, 50001, 61003, 61007:
 			return "blocked"
 		}
 	}

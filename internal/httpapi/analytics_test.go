@@ -148,6 +148,7 @@ func TestAnalyticsSignedScope(t *testing.T) {
 
 type statsRow struct {
 	Date, Kind, State string
+	Code              int `json:"wx_code"`
 	Values            map[string]float64
 	Groups            map[string][]struct {
 		ID, Name string
@@ -206,6 +207,26 @@ func TestAnalyticsCachedPermissionsAndSources(t *testing.T) {
 	}
 }
 
+func TestAnalyticsPermissionCodeOnly(t *testing.T) {
+	db := &analyticsDB{days: map[string][]byte{}}
+	r := analyticsRouter(t, db, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/internal/oa/account":
+			_, _ = io.WriteString(w, `{"code":200,"data":{"component_appid":"private","binding":"101","verified":true,"func_ids":[2]}}`)
+		case "/api/v1/internal/oa/authorizer-token":
+			_, _ = io.WriteString(w, `{"code":200,"data":{"access_token":"private"}}`)
+		case "/datacube/getusersummary":
+			_, _ = io.WriteString(w, `{"errcode":61007,"errmsg":"private"}`)
+		default:
+			t.Error(r.URL.Path)
+		}
+	})
+	days := requestStats(t, r, strings.Replace(statsRequest, "}", `,"refresh":true}`, 1))
+	row := days["2026-06-01/fans"]
+	if row.State != "blocked" || row.Code != 61007 {
+		t.Fatalf("got %+v", row)
+	}
+}
 func TestAnalyticsFansAlone(t *testing.T) {
 	db := &analyticsDB{days: map[string][]byte{}}
 	var batches atomic.Int32
