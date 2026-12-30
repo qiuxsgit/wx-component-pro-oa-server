@@ -61,3 +61,14 @@ func TestNotificationWire(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSubscribeTemplateEnums(t *testing.T) {
+	wx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"errcode":0,"data":[{"priTmplId":"id","keywordEnumValueList":[{"keywordCode":"phrase1","enumValueList":["成功"]},{"keywordCode":"phrase2","enumValueList":null},{"keywordCode":"phrase3","enumValueList":[]}]}]}`)
+	}))
+	defer wx.Close()
+	list, err := NewClient(WithBaseURL(wx.URL)).SubscribeTemplates(t.Context(), "token")
+	if err != nil || len(list.Items) != 1 || len(list.Items[0].Enums) != 1 || len(list.Items[0].Enums["phrase1"]) != 1 {
+		t.Fatal(list, err)
+	}
+}
