@@ -11,6 +11,7 @@ import (
 
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/authorizer"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/httpx"
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/notification"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/officialcontent"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/officialmenu"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/officialreply"
@@ -29,6 +30,7 @@ const (
 )
 
 type Deps struct {
+	Notifications   notification.Service
 	OfficialContent *officialcontent.Service
 	OfficialMenu    *officialmenu.Service
 	OfficialImages  *officialcontent.ImageJobs
@@ -43,6 +45,7 @@ func New(deps Deps) http.Handler {
 	router := gin.New()
 	g := router.Group("")
 	a.registerOfficialContent(g)
+	a.registerNotifications(g)
 	a.registerOfficialMenu(g)
 	a.registerOfficialReply(g)
 	return router

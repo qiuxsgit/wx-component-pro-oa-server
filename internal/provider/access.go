@@ -187,3 +187,31 @@ func (a Access) ConfirmMCPPush(ctx context.Context, ticket string, draftID int64
 		"ticket": ticket, "draft_id": strconv.FormatInt(draftID, 10), "revision": revision,
 	}, &struct{}{})
 }
+
+// MessageGrant 仅传复核所需的身份和目标版本，不向服务商传消息正文。
+type MessageGrant struct {
+	TenantID        int64  `json:"tenant_id,string"`
+	AppID           string `json:"appid"`
+	Binding         string `json:"binding"`
+	Source          string `json:"source"`
+	ActorID         int64  `json:"actor_id,string"`
+	Session         string `json:"session,omitempty"`
+	Kind            string `json:"kind"`
+	Action          string `json:"action"`
+	TargetAppID     string `json:"target_appid,omitempty"`
+	TargetOwnership string `json:"target_ownership,omitempty"`
+}
+type MessageTarget struct {
+	AppID     string `json:"appid"`
+	Name      string `json:"name"`
+	Ownership string `json:"ownership"`
+}
+
+func (c *Client) MessageAccess(ctx context.Context, g MessageGrant) (Access, []MessageTarget, error) {
+	var result struct {
+		Authorization
+		Targets []MessageTarget `json:"targets"`
+	}
+	err := c.call(ctx, "message-access", g, &result)
+	return Access{TenantID: g.TenantID, AppID: g.AppID, Binding: g.Binding, ServiceAccount: result.ServiceAccount, Verified: result.Verified, FuncIDs: result.FuncIDs, Client: c}, result.Targets, err
+}

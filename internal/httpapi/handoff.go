@@ -109,7 +109,7 @@ func randomHex() string { var buf [32]byte; rand.Read(buf[:]); return hex.Encode
 
 func validTarget(tid, app, page string) bool {
 	switch page {
-	case "overview", "docs", "access-keys", "menu", "auto-reply", "editor", "fans", "analytics",
+	case "overview", "docs", "access-keys", "menu", "auto-reply", "subscription-notices", "template-messages", "editor", "fans", "analytics",
 		"content/drafts", "content/wechat-drafts", "content/materials", "content/records", "content/settings":
 		return positiveID(tid) && appIDPattern.MatchString(app)
 	}

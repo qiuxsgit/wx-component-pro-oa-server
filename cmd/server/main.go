@@ -21,6 +21,7 @@ import (
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/httpapi"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/jssdk"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/migration"
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/notification"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/officialcontent"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/officialmenu"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/officialreply"
@@ -99,7 +100,7 @@ func run(ctx context.Context) error {
 		images := officialcontent.NewImageJobs(content, client)
 		replies := officialreply.NewRepository(db, ids)
 		menus := officialmenu.New(db, ids, content)
-		business := userapi.New(userapi.Deps{OfficialContent: content, OfficialMenu: menus, OfficialReply: replies, OfficialImages: &images, Audit: httpapi.AuditOperation})
+		business := userapi.New(userapi.Deps{Notifications: notification.Service{WX: content.Wx, Tokens: content.Tokens}, OfficialContent: content, OfficialMenu: menus, OfficialReply: replies, OfficialImages: &images, Audit: httpapi.AuditOperation})
 		httpapi.RegisterOperations(operators, client, business)
 		httpapi.RegisterInternal(handler, key, secret, locks, content, officialreply.Handler{Load: replies.Get, Save: replies.Save}, client, menus)
 		go content.RunPublishing(ctx, client)

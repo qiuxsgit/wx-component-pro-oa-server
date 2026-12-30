@@ -246,7 +246,7 @@ func (c *Client) Call(ctx context.Context, endpoint string, input, output any) e
 		return ErrUnavailable
 	}
 	switch {
-	case (endpoint == "session" || endpoint == "handoff") && envelope.Code == 401 && envelope.SubCode == 40101:
+	case (endpoint == "session" || endpoint == "handoff" || endpoint == "message-access") && envelope.Code == 401 && envelope.SubCode == 40101:
 		return ErrSession
 	case endpoint == "authorizer-token" && envelope.Code == 502 && envelope.SubCode == 50202:
 		return &wxopen.APIError{ErrCode: 61004}
