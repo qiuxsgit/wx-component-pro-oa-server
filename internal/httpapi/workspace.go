@@ -13,14 +13,51 @@ import (
 
 func WorkspaceRoutes(content *officialcontent.Service, client *provider.Client) func(*gin.RouterGroup) {
 	return func(g *gin.RouterGroup) {
-		write := func(action string, handle func(*gin.Context, officialcontent.TopicScope) (any, string, error)) gin.HandlerFunc {
+		read := func(permission string, handle func(*gin.Context, officialcontent.TopicScope) (any, error)) gin.HandlerFunc {
 			return func(c *gin.Context) {
 				op := Workspace(c)
-				if !positiveID(op.OperatorID) || !slices.Contains(op.Permissions, "oa.content.manage") {
+				if !positiveID(op.OperatorID) || permission != "" && !slices.Contains(op.Permissions, permission) {
 					keyError(c, provider.ErrForbidden)
 					return
 				}
+				data, err := handle(c, topicScope(c, client))
+				if err != nil {
+					workspaceError(c, err)
+					return
+				}
+				c.JSON(http.StatusOK, data)
+			}
+		}
+		g.GET("/overview", read("", func(c *gin.Context, scope officialcontent.TopicScope) (any, error) {
+			return content.Overview(c.Request.Context(), scope, Workspace(c).Permissions)
+		}))
+		g.GET("/performance", read("oa.analytics.view", func(c *gin.Context, scope officialcontent.TopicScope) (any, error) {
+			return content.Performance(c.Request.Context(), scope)
+		}))
+		g.GET("/topics/:id", read("oa.content.manage", func(c *gin.Context, scope officialcontent.TopicScope) (any, error) {
+			if !positiveID(c.Param("id")) {
+				return nil, officialcontent.ErrNotFound
+			}
+			id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
+			return content.GetTopic(c.Request.Context(), scope, id)
+		}))
+		g.GET("/drafts/:id/topic", read("oa.content.manage", func(c *gin.Context, scope officialcontent.TopicScope) (any, error) {
+			if !positiveID(c.Param("id")) {
+				return nil, officialcontent.ErrNotFound
+			}
+			id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
+			return content.DraftTopic(c.Request.Context(), scope, c.Query("appid"), id)
+		}))
+		write := func(action string, handle func(*gin.Context, officialcontent.TopicScope) (any, string, error)) gin.HandlerFunc {
+			return func(c *gin.Context) {
+				op := Workspace(c)
 				scope := topicScope(c, client)
+				if !positiveID(op.OperatorID) || !slices.Contains(op.Permissions, "oa.content.manage") {
+					keyError(c, provider.ErrForbidden)
+					c.Set("oa.detail", gin.H{"action": action})
+					auditConsole(c, provider.Access{TenantID: scope.TenantID, Client: client, Session: c.GetString("oa.session")}, "oa.workspace.denied", http.StatusForbidden)
+					return
+				}
 				data, app, err := handle(c, scope)
 				if err != nil {
 					workspaceError(c, err)

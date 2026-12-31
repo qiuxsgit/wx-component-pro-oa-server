@@ -17,8 +17,22 @@ import (
 
 func TestWorkspaceWriteRequiresContentPermission(t *testing.T) {
 	engine := New(func(context.Context) error { return nil })
-	RegisterConsole(engine, &handoffPlatform{origins: Origins{Console: "https://console.example.com", OA: "https://oa.example.com"}}, WorkspaceRoutes(nil, nil))
-	for path, method := range map[string]string{"/topics": "POST", "/topics/1": "PATCH", "/plans/1/start": "POST", "/plans/date": "PUT"} {
+	events := make(chan string, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var ev struct{ Action string }
+		if err := json.NewDecoder(r.Body).Decode(&ev); err != nil {
+			t.Error(err)
+		}
+		events <- ev.Action
+		_, _ = w.Write([]byte(`{"code":200,"data":{}}`))
+	}))
+	defer srv.Close()
+	client, err := provider.New(srv.URL, "ak_test", strings.Repeat("s", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	RegisterConsole(engine, &handoffPlatform{origins: Origins{Console: "https://console.example.com", OA: "https://oa.example.com"}}, WorkspaceRoutes(nil, client))
+	for path, method := range map[string]string{"/performance": "GET", "/topics/1a": "GET", "/drafts/1/topic?appid=wx1": "GET", "/topics": "POST", "/topics/1": "PATCH", "/plans/1/start": "POST", "/plans/date": "PUT"} {
 		req := httptest.NewRequest(method, "https://oa.example.com/api/oa/v1/tenants/42/workspace"+path, nil)
 		req.AddCookie(&http.Cookie{Name: oaCookie, Value: strings.Repeat("c", 64)})
 		req.Header.Set("Origin", "https://oa.example.com")
@@ -27,6 +41,16 @@ func TestWorkspaceWriteRequiresContentPermission(t *testing.T) {
 		engine.ServeHTTP(w, req)
 		if w.Code != 403 {
 			t.Errorf("%s: %d", path, w.Code)
+		}
+		if method != "GET" {
+			select {
+			case got := <-events:
+				if got != "oa.workspace.denied" {
+					t.Error(got)
+				}
+			default:
+				t.Error("missing denial audit")
+			}
 		}
 	}
 }
