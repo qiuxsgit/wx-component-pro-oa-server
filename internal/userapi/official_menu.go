@@ -124,8 +124,27 @@ func menuError(c *gin.Context, err error) {
 			httpx.ErrorL(c, http.StatusForbidden, "微信未授予对应能力，请检查公众号权限或重新授权")
 			return
 		}
-		reason := "微信菜单操作失败"
+		reason := "微信菜单操作失败，请核对线上菜单。如仍失败，请联系管理员并提供请求编号 " + httpx.RequestID(c)
 		switch api.ErrCode {
+		case 45064:
+			httpx.ErrorS(c, httpx.SubMenuMiniLink, "菜单中有小程序尚未关联当前公众号。请完成关联后再发布。（45064）")
+			return
+		case -1:
+			reason = "微信系统繁忙，请稍后核对线上菜单再试"
+		case 40016, 40023:
+			reason = "菜单按钮数量不符合要求，请检查一级菜单最多 3 个、每组子菜单最多 5 个"
+		case 40017, 40024:
+			reason = "菜单按钮类型无效，请重新选择点击动作"
+		case 40018, 40025:
+			reason = "菜单名称长度不符合要求，请检查一级菜单和子菜单的名称"
+		case 40019, 40026:
+			reason = "菜单事件 Key 长度不符合要求，请检查点击动作中的 Key"
+		case 40020, 40027:
+			reason = "菜单链接无效，请检查跳转链接及小程序备用网页的地址与长度"
+		case 45009, 45011:
+			reason = "微信接口调用频率或次数已达上限，请稍后重试"
+		case 46003:
+			reason = "微信上没有此菜单，请刷新线上菜单"
 		case 40003:
 			reason = "OpenID 无效，请确认粉丝已关注当前公众号且 OpenID 属于此账号"
 		case 40007:

@@ -121,3 +121,16 @@ func TestWritingChecksAccountBeforeModel(t *testing.T) {
 		}
 	}
 }
+
+func TestMiniLinkRoutes(t *testing.T) {
+	for _, r := range []struct {
+		method, path string
+		want         bool
+	}{
+		{"GET", "/mini-links", true}, {"POST", "/mini-links/link", true}, {"POST", "/mini-links/unlink", true}, {"GET", "/mini-links/link", false}, {"POST", "/mini-links", false},
+	} {
+		if operationAllowed(provider.Operation{TenantID: "1", AppID: "oa", Path: "/tenants/1/authorizers/oa" + r.path, Method: r.method}) != r.want {
+			t.Error(r)
+		}
+	}
+}

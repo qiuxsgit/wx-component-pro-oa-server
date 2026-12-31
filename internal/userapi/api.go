@@ -47,6 +47,7 @@ func New(deps Deps) http.Handler {
 	a.registerOfficialContent(g)
 	a.registerNotifications(g)
 	a.registerOfficialMenu(g)
+	a.registerMiniLinks(g)
 	a.registerOfficialReply(g)
 	return router
 }

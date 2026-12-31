@@ -41,7 +41,7 @@ func operationAllowed(op provider.Operation) bool {
 	if !ok {
 		return false
 	}
-	return userapi.NotificationRoute(op.Method, rel) || op.Method == http.MethodGet && (rel == "" || rel == "/endpoint") ||
+	return userapi.MiniLinkRoute(op.Method, rel) || userapi.NotificationRoute(op.Method, rel) || op.Method == http.MethodGet && (rel == "" || rel == "/endpoint") ||
 		strings.HasPrefix(rel, "/content/") || strings.HasPrefix(rel, "/menu/") ||
 		rel == "/auto-reply" || rel == "/auto-reply/match"
 }
@@ -63,7 +63,7 @@ func RegisterOperations(g *gin.RouterGroup, client *provider.Client, business ht
 		defer cancel()
 		_ = http.NewResponseController(c.Writer).SetWriteDeadline(time.Now().Add(10 * time.Minute))
 		rel := strings.TrimPrefix(op.Path, "/tenants/"+op.TenantID+"/authorizers/"+op.AppID)
-		if userapi.NotificationRoute(op.Method, rel) || strings.HasPrefix(rel, "/content/") || strings.HasPrefix(rel, "/menu/") || strings.HasPrefix(rel, "/auto-reply") {
+		if userapi.MiniLinkRoute(op.Method, rel) || userapi.NotificationRoute(op.Method, rel) || strings.HasPrefix(rel, "/content/") || strings.HasPrefix(rel, "/menu/") || strings.HasPrefix(rel, "/auto-reply") {
 			operator := Operator(c)
 			tid, _ := strconv.ParseInt(op.TenantID, 10, 64)
 			uid, _ := strconv.ParseInt(operator.OperatorID, 10, 64)
