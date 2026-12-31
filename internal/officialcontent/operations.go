@@ -103,7 +103,8 @@ func (o *Operations) readContent(ctx context.Context, tx *sql.Tx, tenant int64, 
 	}
 
 	rows, err = tx.QueryContext(ctx, `SELECT d.id,COALESCE(d.articles->>'$[0].title',''),COALESCE(d.articles->'$[*].title',JSON_ARRAY()),JSON_LENGTH(d.articles),
- d.updated_at,d.version=d.pushed_version AND d.wechat_state='pushed',d.locked,d.publish_job_id
+ d.updated_at,d.version=d.pushed_version AND d.wechat_state='pushed',d.locked,
+ IF(d.version<>d.pushed_version AND d.wechat_state IN ('published','publish_failed'),0,d.publish_job_id)
  FROM official_platform_draft d WHERE d.tenant_id=? AND d.appid=? AND (
  NOT EXISTS (SELECT 1 FROM official_content_plan cp WHERE cp.draft_id=d.id)
  OR EXISTS (SELECT 1 FROM official_content_plan cp WHERE cp.draft_id=d.id AND cp.tenant_id=? AND cp.appid=? AND cp.ownership_binding=?))
@@ -138,7 +139,9 @@ func (o *Operations) readTopics(ctx context.Context, tx *sql.Tx, scope TopicScop
 		}
 		assigned[p.TopicID] = append(assigned[p.TopicID], p.ContentPlan)
 	}
-	query := "SELECT id,creator_id,title FROM official_topic WHERE tenant_id=? AND (creator_id=?"
+	query := `SELECT id,creator_id,title,
+ EXISTS(SELECT 1 FROM official_content_plan p WHERE p.tenant_id=t.tenant_id AND p.topic_id=t.id)
+ FROM official_topic t WHERE tenant_id=? AND (creator_id=?`
 	if len(assigned) > 0 {
 		query += " OR id IN (?" + strings.Repeat(",?", len(assigned)-1) + ")"
 	}
@@ -150,7 +153,7 @@ func (o *Operations) readTopics(ctx context.Context, tx *sql.Tx, scope TopicScop
 	var topics []Topic
 	for rows.Next() {
 		var t Topic
-		if err = rows.Scan(&t.ID, &t.CreatorID, &t.Title); err != nil {
+		if err = rows.Scan(&t.ID, &t.CreatorID, &t.Title, &t.shared); err != nil {
 			return err
 		}
 		t.Plans = assigned[t.ID]
@@ -167,7 +170,9 @@ func (o *Operations) readTopics(ctx context.Context, tx *sql.Tx, scope TopicScop
 			if err != nil {
 				return err
 			}
-			managers[t.CreatorID] = allowed
+			if t.CreatorID != scope.UserID {
+				managers[t.CreatorID] = allowed
+			}
 		}
 		o.Topics = append(o.Topics, TopicSummary{t.ID, t.Title, allowed})
 	}

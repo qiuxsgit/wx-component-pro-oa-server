@@ -35,6 +35,11 @@ func TestScheduleEditsAndLock(t *testing.T) {
 	if err != nil || job.Status != "pending" {
 		t.Fatal(job, err)
 	}
+	editor := TopicScope{TenantID: scope.TenantID, UserID: 25, Bindings: map[string]string{scope.AppID: "bound"}}
+	overview, err := s.Overview(ctx, editor, []string{"oa.content.manage"})
+	if err != nil || len(overview.Drafts) != 1 || overview.Drafts[0].JobID != job.ID {
+		t.Fatal(overview, err)
+	}
 	offGrid := when.Add(time.Minute)
 	if _, err = s.ControlPublication(ctx, scope, job.ID, JobControl{Action: "reschedule", Version: job.Version, ScheduledAt: &offGrid}); err != invalidSchedule {
 		t.Fatal("off-grid reschedule", err)
@@ -61,6 +66,10 @@ func TestScheduleEditsAndLock(t *testing.T) {
 	after, err := s.GetPlatformDraft(ctx, scope, d.ID)
 	if err != nil || after.Locked || after.Revision != updated.Revision || after.WechatState != "published" {
 		t.Fatal(after, err)
+	}
+	overview, err = s.Overview(ctx, editor, []string{"oa.content.manage"})
+	if err != nil || len(overview.Jobs) != 1 || overview.Jobs[0].ID != job.ID || len(overview.Drafts) != 1 || overview.Drafts[0].JobID != 0 || overview.Drafts[0].Title != "又一版" {
+		t.Fatal(overview, err)
 	}
 }
 

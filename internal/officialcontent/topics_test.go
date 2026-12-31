@@ -174,3 +174,49 @@ func TestTopicAssignments(t *testing.T) {
 		t.Fatal(plan, err)
 	}
 }
+
+func TestCreatorWithoutAccounts(t *testing.T) {
+	s, a := platformDraftFixture(t)
+	ctx := t.Context()
+	t.Cleanup(func() {
+		for _, table := range []string{"official_content_plan", "official_topic"} {
+			testdb.Exec(t, s.Jobs.db, "DELETE FROM "+table+" WHERE tenant_id=?", a.TenantID)
+		}
+	})
+	owner := TopicScope{TenantID: a.TenantID, UserID: 1, Bindings: map[string]string{"hidden": "secret"}}
+	shared, err := s.SaveTopic(ctx, owner, 0, TopicInput{Title: "共享", Plans: []PlanInput{{AppID: "hidden"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := owner
+	admin.UserID = 2
+	admin.CanTakeOver = func(int64) (bool, error) { return true, nil }
+	shared, err = s.SaveTopic(ctx, admin, shared.ID, TopicInput{Title: "接管", Version: shared.Version})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner.Bindings = nil
+	private, err := s.SaveTopic(ctx, owner, 0, TopicInput{Title: "私人"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.SaveTopic(ctx, owner, private.ID, TopicInput{Title: "灵感", Version: private.Version}); err != nil {
+		t.Fatal(err)
+	}
+	overview, err := s.Overview(ctx, owner, []string{"oa.content.manage"})
+	if err != nil || len(overview.Topics) != 2 || len(overview.Plans) != 0 {
+		t.Fatal(overview, err)
+	}
+	for _, topic := range overview.Topics {
+		if topic.CanManage != (topic.ID == private.ID) {
+			t.Error(topic)
+		}
+	}
+	visible, err := s.GetTopic(ctx, owner, shared.ID)
+	if err != nil || visible.Title != "接管" || len(visible.Plans) != 0 {
+		t.Fatal(visible, err)
+	}
+	if _, err = s.SaveTopic(ctx, owner, shared.ID, TopicInput{Title: "覆盖", Version: visible.Version}); !errors.Is(err, provider.ErrForbidden) {
+		t.Fatal("shared write", err)
+	}
+}

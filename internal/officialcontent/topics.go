@@ -20,6 +20,7 @@ type TopicScope struct {
 }
 
 type Topic struct {
+	shared    bool          // Includes assignments hidden from this editor.
 	ID        int64         `json:"id,string"`
 	CreatorID int64         `json:"-"`
 	Title     string        `json:"title"`
@@ -64,6 +65,7 @@ type PlanDate struct {
 // VisibleTo never exposes counts or account names from hidden assignments.
 func (t Topic) VisibleTo(scope TopicScope) (Topic, bool) {
 	all := t.Plans
+	t.shared = t.shared || len(all) > 0
 	t.Plans = []ContentPlan{}
 	for _, p := range all {
 		if p.Binding != "" && scope.Bindings[p.AppID] == p.Binding {
@@ -79,7 +81,7 @@ func (t Topic) VisibleTo(scope TopicScope) (Topic, bool) {
 // CanManage checks takeover only after current branch visibility is known.
 func (t Topic) CanManage(scope TopicScope) (bool, error) {
 	if t.CreatorID == scope.UserID {
-		return true, nil
+		return len(scope.Bindings) > 0 || (!t.shared && len(t.Plans) == 0), nil
 	}
 	visible, ok := t.VisibleTo(scope)
 	if !ok || len(visible.Plans) == 0 || scope.CanTakeOver == nil {
