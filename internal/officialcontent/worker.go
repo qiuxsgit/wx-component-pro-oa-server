@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -13,51 +14,143 @@ import (
 
 type checkCreator func(context.Context, int64, int64, string, string) (provider.Access, error)
 
-// A versioned write to submitting, not the timer, grants the right to send.
+type PublishStats struct {
+	Mode    string `json:"mode"`
+	Due     int    `json:"due"`
+	Claimed int    `json:"claimed"`
+	Failed  int    `json:"failed"`
+	Backlog int    `json:"backlog"`
+}
+
+// The UTC timestamp without Z sorts correctly even when RFC3339Nano
+// omits trailing zeros (in particular 00Z must precede 00.050Z).
+const nextTime = "TRIM(TRAILING 'Z' FROM payload->>'$._task.NextAt')"
+const firstScheduled = `(status='pending' AND JSON_CONTAINS_PATH(payload,'one','$.scheduled_at')
+ AND NOT JSON_CONTAINS_PATH(payload,'one','$.executed_at','$._task.Manual'))`
+const scheduledFrom = " FROM official_publish_job WHERE active_draft_hash IS NOT NULL AND " + firstScheduled + " AND " + nextTime + " <= ?"
+
+func timeKey(t time.Time) string { return strings.TrimSuffix(t.UTC().Format(time.RFC3339Nano), "Z") }
+
+func (s *Service) RunPublishDue(ctx context.Context, access checkCreator) (PublishStats, error) {
+	return s.runScheduled(ctx, access, time.Now())
+}
+
+func (s *Service) runScheduled(ctx context.Context, access checkCreator, now time.Time) (PublishStats, error) {
+	ctx, cancel := context.WithTimeout(ctx, 240*time.Second)
+	defer cancel()
+	stats := PublishStats{Mode: "internal"}
+	if s.ExternalPublishing {
+		stats.Mode = "external"
+	}
+	cutoff := timeKey(now)
+	count := func(n *int) error {
+		return s.Jobs.db.QueryRowContext(ctx, "SELECT COUNT(*)"+scheduledFrom, cutoff).Scan(n)
+	}
+	if err := count(&stats.Due); err != nil {
+		return stats, err
+	}
+	if !s.ExternalPublishing || stats.Due == 0 {
+		stats.Backlog = stats.Due
+		return stats, nil
+	}
+	// Leave a full 50s attempt and 6s receipt write before the HTTP deadline.
+	deadline, _ := ctx.Deadline()
+	stop := deadline.Add(-time.Minute)
+	after, id := "", int64(0)
+	for time.Now().Before(stop) {
+		jobs, err := s.duePage(ctx, scheduledFrom+" AND ("+nextTime+",id) > (?,?)", cutoff, after, id)
+		if err != nil {
+			return stats, err
+		}
+		if len(jobs) == 0 {
+			break
+		}
+		for group := range slices.Chunk(jobs, 4) {
+			if time.Now().After(stop) {
+				break
+			}
+			s.runGroup(ctx, access, group, &stats)
+		}
+		last := jobs[len(jobs)-1]
+		after, id = timeKey(*last.private.NextAt), last.ID
+		if len(jobs) < 40 {
+			break
+		}
+	}
+	err := count(&stats.Backlog)
+	return stats, err
+}
+
 func (s *Service) runDue(ctx context.Context, access checkCreator) error {
-	now := time.Now().UTC()
-	rows, err := s.Jobs.db.QueryContext(ctx, "SELECT "+jobColumns+` FROM official_publish_job
- WHERE active_draft_hash IS NOT NULL AND status IN ('pending','processing','submitting')
- AND payload->>'$._task.NextAt' <= IF(status='submitting',?,?)
- ORDER BY payload->>'$._task.NextAt',id LIMIT 40`, now.Add(-publishLease).Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
+	now := time.Now()
+	query := ` FROM official_publish_job WHERE active_draft_hash IS NOT NULL AND status IN ('pending','processing','submitting')
+ AND ` + nextTime + " <= IF(status='submitting',?,?)"
+	if s.ExternalPublishing {
+		query += " AND NOT " + firstScheduled
+	}
+	jobs, err := s.duePage(ctx, query, timeKey(now.Add(-publishLease)), timeKey(now))
 	if err != nil {
 		return err
 	}
-	defer rows.Close() //nolint:errcheck // checked with Rows.Err
-	jobs := []PublishJob{}
-	for rows.Next() {
-		j, err := scanJob(rows)
-		if err != nil {
-			return err
-		}
-		jobs = append(jobs, j)
-	}
-	if err = rows.Err(); err != nil {
-		return err
-	}
 	for group := range slices.Chunk(jobs, 4) {
-		var wg sync.WaitGroup
-		for _, j := range group {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			wg.Go(func() {
-				run, done := context.WithTimeout(ctx, 50*time.Second)
-				defer done()
-				if err := s.runOne(run, access, j); err != nil && !errors.Is(err, ErrPublishRace) {
-					slog.Warn("发布任务核对失败", "job_id", j.ID, "status", j.Status)
-				}
-			})
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
-		wg.Wait()
+		s.runGroup(ctx, access, group, nil)
 	}
 	return nil
 }
 
-func (s *Service) runOne(ctx context.Context, access checkCreator, j PublishJob) error {
+func (s *Service) duePage(ctx context.Context, query string, args ...any) ([]PublishJob, error) {
+	rows, err := s.Jobs.db.QueryContext(ctx, "SELECT "+jobColumns+query+" ORDER BY "+nextTime+",id LIMIT 40", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close() //nolint:errcheck // checked with Rows.Err
+	var jobs []PublishJob
+	for rows.Next() {
+		j, err := scanJob(rows)
+		if err != nil {
+			return nil, err
+		}
+		jobs = append(jobs, j)
+	}
+	return jobs, rows.Err()
+}
+
+// A versioned write to submitting, not the timer, grants the right to send.
+func (s *Service) runGroup(ctx context.Context, access checkCreator, group []PublishJob, stats *PublishStats) {
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	for _, j := range group {
+		wg.Go(func() {
+			run, done := context.WithTimeout(ctx, 50*time.Second)
+			defer done()
+			result, err := s.runOne(run, access, j)
+			if errors.Is(err, ErrPublishRace) {
+				return
+			}
+			if err != nil {
+				slog.Warn("发布任务核对失败", "job_id", j.ID, "status", j.Status)
+			}
+			if stats != nil {
+				mu.Lock()
+				defer mu.Unlock()
+				if result.ExecutedAt != nil && result.Version > j.Version {
+					stats.Claimed++
+				}
+				if err != nil || (result.Status != "processing" && result.Status != "succeeded") {
+					stats.Failed++
+				}
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func (s *Service) runOne(ctx context.Context, access checkCreator, j PublishJob) (PublishJob, error) {
 	if j.Status == "submitting" {
-		_, err := s.ageJob(ctx, j)
-		return err
+		return s.ageJob(ctx, j)
 	}
 	a, err := access(ctx, j.tenantID, j.private.UserID, j.appID, j.private.Binding)
 	if err != nil {
@@ -66,8 +159,7 @@ func (s *Service) runOne(ctx context.Context, access checkCreator, j PublishJob)
 		} else {
 			j.pollLater()
 		}
-		_, err = s.persist(ctx, j)
-		return err
+		return s.persist(ctx, j)
 	}
 	ctx = provider.WithAccess(ctx, a)
 	scope := Scope{TenantID: j.tenantID, AppID: j.appID, Recheck: func(ctx context.Context) error {
@@ -84,17 +176,15 @@ func (s *Service) runOne(ctx context.Context, access checkCreator, j PublishJob)
 		return a.Check(ctx, j.permission())
 	}}
 	if j.Status == "pending" {
-		_, err = s.executePublication(ctx, scope, j)
-		return err
+		return s.executePublication(ctx, scope, j)
 	}
 	// Claim the next poll window without ever resending a processing task.
 	j.pollLater()
 	j, err = s.persist(ctx, j)
 	if err != nil {
-		return err
+		return j, err
 	}
-	_, err = s.RefreshPublishJob(ctx, scope, j.ID)
-	return err
+	return s.RefreshPublishJob(ctx, scope, j.ID)
 }
 
 func (s *Service) RunPublishing(ctx context.Context, c *provider.Client) {

@@ -92,9 +92,14 @@ func run(ctx context.Context) error {
 		ids := idgen.NewWithPrefix(counter, "wxcp:oa:idseq:", 1, 1)
 		locks := cache.Redis{Client: rdb}
 		unions := &unionidentity.Store{DB: db, IDs: ids}
+		scheduler := env("OA_PUBLISH_SCHEDULER", "internal")
+		if scheduler != "internal" && scheduler != "external" {
+			return errors.New("OA_PUBLISH_SCHEDULER 仅支持 internal 或 external")
+		}
 		content := officialcontent.New(officialcontent.Deps{
-			Unions: unions,
-			Wx:     wxopen.NewClient(), Profiles: client, Tokens: provider.Tokens{Client: client}, Cache: locks,
+			ExternalPublishing: scheduler == "external",
+			Unions:             unions,
+			Wx:                 wxopen.NewClient(), Profiles: client, Tokens: provider.Tokens{Client: client}, Cache: locks,
 			Jobs: officialcontent.NewRepository(db, ids), Storage: filestorage.New(client),
 		})
 		operators := httpapi.RegisterConsole(handler, client, httpapi.WorkspaceRoutes(content, client))

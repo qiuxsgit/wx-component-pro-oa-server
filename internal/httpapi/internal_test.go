@@ -9,7 +9,9 @@ import (
 
 	"gitee.com/qiuxsgit/wx-component-pro-common/accesskey"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/cache"
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/officialcontent"
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/officialreply"
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/testdb"
 )
 
 func TestInternalReplySignatureAndReplay(t *testing.T) {
@@ -56,6 +58,36 @@ func TestImageCallbacksRemoved(t *testing.T) {
 		r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/internal/oa/"+path, nil))
 		if w.Code != http.StatusNotFound {
 			t.Errorf("%s still routed: %d", path, w.Code)
+		}
+	}
+}
+
+func TestPublishTriggerRequiresSignature(t *testing.T) {
+	r := New(func(context.Context) error { return nil })
+	RegisterInternal(r, "ak_test", "secret", cache.NewLocal(), nil, officialreply.Handler{}, nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("POST", "/internal/oa/publish/run-due", strings.NewReader("{}")))
+	if w.Code != 401 {
+		t.Fatal(w.Code)
+	}
+}
+
+func TestPublishTriggerReportsModeAndRejectsReplay(t *testing.T) {
+	const key, secret, path = "ak_test", "secret", "/internal/oa/publish/run-due"
+	r := New(func(context.Context) error { return nil })
+	content := officialcontent.New(officialcontent.Deps{Jobs: officialcontent.NewRepository(testdb.Open(t), nil)})
+	RegisterInternal(r, key, secret, cache.NewLocal(), content, officialreply.Handler{}, nil)
+	header := httptest.NewRequest("POST", path, nil)
+	if err := accesskey.NewSigner(key, secret).Sign(header, []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []int{200, 401} {
+		req := httptest.NewRequest("POST", path, strings.NewReader("{}"))
+		req.Header = header.Header.Clone()
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != want || want == 200 && !strings.Contains(w.Body.String(), `"mode":"internal"`) {
+			t.Fatal(w.Code, w.Body.String())
 		}
 	}
 }

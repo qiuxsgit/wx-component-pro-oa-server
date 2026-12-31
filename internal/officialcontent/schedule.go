@@ -299,12 +299,14 @@ func (s *Service) ControlPublication(ctx context.Context, scope Scope, id int64,
 		case "cancel":
 			j.Status = "canceled"
 		case "run":
+			j.private.Manual = true
 			j.private.NextAt = &now
 		default:
 			if in.ScheduledAt == nil || !validSchedule(now, *in.ScheduledAt) {
 				return j, invalidSchedule
 			}
 			when := in.ScheduledAt.UTC()
+			j.private.Manual = false
 			j.ScheduledAt = &when
 			j.private.NextAt = &when
 		}
@@ -316,6 +318,7 @@ func (s *Service) ControlPublication(ctx context.Context, scope Scope, id int64,
 			j.end("已由操作人终止")
 		} else {
 			j.Status = "pending"
+			j.private.Manual = true
 			j.private.Retries = 0
 			j.private.NextAt = &now
 		}

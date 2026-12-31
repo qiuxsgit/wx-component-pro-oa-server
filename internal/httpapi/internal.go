@@ -52,6 +52,16 @@ func RegisterInternal(r *gin.Engine, key, secret string, mc cache.Cache, content
 	g.POST("/unionid", signedHandler(func(ctx context.Context, in unionRequest) (any, error) {
 		return lookupUnionID(ctx, client, content, in)
 	}))
+	g.POST("/publish/run-due", func(c *gin.Context) {
+		// Only the signed scan may outlive the ordinary 70s server write timeout.
+		if err := http.NewResponseController(c.Writer).SetWriteDeadline(time.Now().Add(245 * time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			c.AbortWithStatus(503)
+			return
+		}
+		signedHandler(func(ctx context.Context, _ struct{}) (any, error) {
+			return content.RunPublishDue(ctx, client.TaskAccess)
+		})(c)
+	})
 	g.POST("/publish", signedHandler(func(ctx context.Context, in callback.Message) (any, error) {
 		if in.AuthorizerAppid == "" || len(in.Raw) == 0 {
 			return nil, officialcontent.ErrNotFound

@@ -47,13 +47,14 @@ type Scope struct {
 }
 
 type Deps struct {
-	Unions   *unionidentity.Store
-	Wx       *wxopen.Client
-	Tokens   TokenProvider
-	Profiles ProfileStore
-	Cache    cache.Cache
-	Jobs     *Repository
-	Storage  *filestorage.Client
+	ExternalPublishing bool
+	Unions             *unionidentity.Store
+	Wx                 *wxopen.Client
+	Tokens             TokenProvider
+	Profiles           ProfileStore
+	Cache              cache.Cache
+	Jobs               *Repository
+	Storage            *filestorage.Client
 }
 
 type Service struct{ Deps }

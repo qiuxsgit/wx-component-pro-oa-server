@@ -54,6 +54,7 @@ type Counts struct {
 
 // Only the persistence envelope includes operator identity and pending recipients.
 type taskData struct {
+	Manual    bool               `json:",omitempty"`
 	MCP       *provider.MCPGrant `json:",omitempty"`
 	Sending   []string           `json:",omitempty"`
 	Binding   string

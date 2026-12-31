@@ -45,6 +45,11 @@ func TestOverduePublicationRevoked(t *testing.T) {
 }
 
 func TestOverdueTwoWorkersOnlySubmitOnce(t *testing.T) {
+	t.Run("accepted", func(t *testing.T) { checkExternalSubmission(t, false) })
+	t.Run("lost response", func(t *testing.T) { checkExternalSubmission(t, true) })
+}
+
+func checkExternalSubmission(t *testing.T, disconnect bool) {
 	s, scope, d := platformPublishFixture(t, `{"publish_status":0}`)
 	remote, err := s.GetDraft(t.Context(), scope.AppID, d.WechatMediaID)
 	if err != nil {
@@ -85,6 +90,9 @@ func TestOverdueTwoWorkersOnlySubmitOnce(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(wxopen.OfficialArticleGroup{Articles: remote.Articles})
 		case "/cgi-bin/freepublish/submit":
 			submissions.Add(1)
+			if disconnect {
+				panic(http.ErrAbortHandler)
+			}
 			_, _ = fmt.Fprint(w, `{"publish_id":"5500"}`)
 		case "/cgi-bin/freepublish/get":
 			_, _ = fmt.Fprint(w, `{"publish_status":0,"article_id":"accepted"}`)
@@ -105,10 +113,14 @@ func TestOverdueTwoWorkersOnlySubmitOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.ExternalPublishing = true
 	var wg sync.WaitGroup
+	var claimed atomic.Int32
 	for range 2 {
 		wg.Go(func() {
-			if err := s.runDue(t.Context(), client.TaskAccess); err != nil {
+			stats, err := s.RunPublishDue(t.Context(), client.TaskAccess)
+			claimed.Add(int32(stats.Claimed))
+			if err != nil {
 				t.Error(err)
 			}
 		})
@@ -116,7 +128,88 @@ func TestOverdueTwoWorkersOnlySubmitOnce(t *testing.T) {
 	wg.Wait()
 	s.Wx = old
 	result, err := s.GetPublishJob(ctx, scope, j.ID)
-	if err != nil || result.Status != "succeeded" || submissions.Load() != 1 {
+	want := "succeeded"
+	if disconnect {
+		want = "unknown"
+	}
+	retry, retryErr := s.RunPublishDue(ctx, client.TaskAccess)
+	if retryErr != nil || retry.Due != 0 || retry.Claimed != 0 {
+		t.Fatal(retry, retryErr)
+	}
+	if err != nil || result.Status != want || submissions.Load() != 1 || claimed.Load() != 1 {
 		t.Fatalf("status=%s calls=%d err=%v", result.Status, submissions.Load(), err)
+	}
+}
+
+func TestExternalDueWindow(t *testing.T) {
+	s, scope := platformDraftFixture(t)
+	ctx := publishContext(t.Context())
+	scope.Recheck = func(context.Context) error { return nil }
+	slot := time.Now().UTC().Truncate(5 * time.Minute)
+	now := slot.Add(50 * time.Millisecond)
+	create := func(name, status string, at time.Time, executed *time.Time) PublishJob {
+		t.Helper()
+		j := PublishJob{appID: scope.AppID, tenantID: scope.TenantID, MediaID: name, SubmittedAt: slot.Add(-time.Hour), Status: status, Delivery: Delivery{Mode: "publish", ScheduledAt: &at, ExecutedAt: executed}, private: taskData{NextAt: &at}}
+		if err := s.Jobs.create(ctx, &j); err != nil {
+			t.Fatal(err)
+		}
+		return j
+	}
+	for i := range 41 {
+		create(fmt.Sprint(i), "pending", slot, nil)
+	}
+	create("later", "pending", now.Add(time.Nanosecond), nil)
+	var calls atomic.Int32
+	deny := func(context.Context, int64, int64, string, string) (provider.Access, error) {
+		calls.Add(1)
+		return provider.Access{}, provider.ErrForbidden
+	}
+	stats, err := s.runScheduled(ctx, deny, now)
+	if err != nil || stats.Mode != "internal" || stats.Due != 41 || stats.Backlog != 41 || calls.Load() != 0 {
+		t.Fatal(stats, err)
+	}
+	s.ExternalPublishing = true
+	if err = s.runDue(ctx, deny); err != nil || calls.Load() != 0 {
+		t.Fatal(err, calls.Load())
+	}
+	stats, err = s.runScheduled(ctx, deny, now)
+	if err != nil || stats.Mode != "external" || stats.Due != 41 || stats.Claimed != 0 || stats.Failed != 41 || stats.Backlog != 0 || calls.Load() != 41 {
+		t.Fatal(stats, err, calls.Load())
+	}
+	stats, err = s.runScheduled(ctx, deny, now)
+	if err != nil || stats.Due != 0 || calls.Load() != 41 {
+		t.Fatal(stats, err)
+	}
+	for _, action := range []string{"run", "resume"} {
+		status := "pending"
+		if action == "resume" {
+			status = "paused"
+		}
+		j := create(action, status, time.Now().Add(time.Hour), nil)
+		if _, err = s.ControlPublication(ctx, scope, j.ID, JobControl{Action: action}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	instant := create("instant", "pending", slot, nil)
+	instant.ScheduledAt = nil
+	if _, err = s.persist(ctx, instant); err != nil {
+		t.Fatal(err)
+	}
+	continued := create("continued", "pending", slot, &slot)
+	continued.Mode = "mass"
+	continued.private.Cursor = 1
+	continued.Batches = []Batch{{Status: "succeeded"}, {Status: "pending"}}
+	if _, err = s.persist(ctx, continued); err != nil {
+		t.Fatal(err)
+	}
+	create("poll", "processing", slot, &slot)
+	stale := create("expired", "submitting", slot.Add(-time.Hour), &slot)
+	create("unresolved", "unknown", slot, &slot)
+	if err = s.runDue(ctx, deny); err != nil || calls.Load() != 46 {
+		t.Fatal(err, calls.Load())
+	}
+	j, err := s.Jobs.get(ctx, scope, stale.ID)
+	if err != nil || j.Status != "unknown" {
+		t.Fatal(j.Status, err)
 	}
 }

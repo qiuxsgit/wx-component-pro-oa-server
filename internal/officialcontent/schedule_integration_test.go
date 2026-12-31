@@ -1,6 +1,7 @@
 package officialcontent
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -60,5 +61,41 @@ func TestScheduleEditsAndLock(t *testing.T) {
 	after, err := s.GetPlatformDraft(ctx, scope, d.ID)
 	if err != nil || after.Locked || after.Revision != updated.Revision || after.WechatState != "published" {
 		t.Fatal(after, err)
+	}
+}
+
+func TestExternalScanLosesToJobEdits(t *testing.T) {
+	s, scope, d := platformPublishFixture(t, `{"publish_status":0}`)
+	s.ExternalPublishing = true
+	ctx := publishContext(t.Context())
+	remote, err := s.GetDraft(ctx, scope.AppID, d.WechatMediaID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	when := time.Now().UTC().Add(time.Hour).Truncate(5 * time.Minute)
+	j, err := s.StartPublication(ctx, scope, PublishInput{MediaID: remote.MediaID, Revision: remote.Revision, ScheduledAt: &when})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"reschedule", "cancel"} {
+		// Pause at the creator check, after reading the due row and before claiming it.
+		scan := when
+		when = when.Add(time.Hour)
+		access := func(context.Context, int64, int64, string, string) (provider.Access, error) {
+			var editErr error
+			j, editErr = s.ControlPublication(ctx, scope, j.ID, JobControl{Action: action, Version: j.Version, ScheduledAt: &when})
+			if editErr != nil {
+				t.Error(editErr)
+			}
+			return provider.Access{}, provider.ErrForbidden
+		}
+		stats, err := s.runScheduled(ctx, access, scan)
+		if err != nil || stats.Due != 1 || stats.Claimed != 0 || stats.Failed != 0 || stats.Backlog != 0 {
+			t.Fatal(action, stats, err)
+		}
+	}
+	got, err := s.Jobs.get(ctx, scope, j.ID)
+	if err != nil || got.Status != "canceled" || got.ExecutedAt != nil {
+		t.Fatal(got.Status, err)
 	}
 }
