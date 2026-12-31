@@ -19,6 +19,12 @@ import (
 )
 
 func TestMassEarlyCallbackAndResumption(t *testing.T) {
+	for _, scenario := range []string{"immediate", "early success", "receipt conflict", "reject and retry"} {
+		t.Run(scenario, func(t *testing.T) { checkScheduledMass(t, scenario) })
+	}
+}
+
+func checkScheduledMass(t *testing.T, scenario string) {
 	db := testdb.Open(t)
 	scope := Scope{TenantID: 92227, AppID: "wxmass-test", Recheck: func(context.Context) error { return nil }}
 	ctx := provider.WithAccess(t.Context(), provider.Access{Binding: "verified", ServiceAccount: true, Verified: true, UserID: 17, FuncIDs: []int{7, 11, 2}, Permissions: []string{"oa.mass.send", "oa.fans.view"}})
@@ -35,6 +41,8 @@ func TestMassEarlyCallbackAndResumption(t *testing.T) {
 	}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/api/v1/internal/oa/task-access":
+			_, _ = fmt.Fprint(w, `{"code":200,"data":{"operator_id":"17","binding":"verified","func_ids":[7,11,2],"verified":true,"service_account":true,"permissions":["oa.mass.send","oa.fans.view"]}}`)
 		case "/cgi-bin/message/mass/delete":
 			deletes.Add(1)
 			// A concurrent receipt changed the task after the irreversible request.
@@ -56,6 +64,10 @@ func TestMassEarlyCallbackAndResumption(t *testing.T) {
 			if n == 1 {
 				if len(payload.To) != 10000 || payload.MP["media_id"] != "mid" {
 					t.Error("unexpected batch 1", len(payload.To))
+				}
+				if scenario == "reject and retry" {
+					_, _ = fmt.Fprint(w, `{"errcode":45011,"errmsg":"rate limit"}`)
+					return
 				}
 				// An unsubscribe may arrive between submitting a full batch and receiving its ticket.
 				if err := s.ForgetRecipient(ctx, scope, "sample10003"); err != nil {
@@ -88,8 +100,56 @@ func TestMassEarlyCallbackAndResumption(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	j, err := s.StartPublication(ctx, scope, PublishInput{Mode: "mass", Audience: input, MediaID: "mid", Revision: d.Revision})
-	if err != nil || j.Status != "pending" || calls.Load() != 1 || len(j.private.Audience.OpenIDs) != 2 {
+	when := time.Now().UTC().Add(time.Hour).Truncate(5 * time.Minute)
+	in := PublishInput{Mode: "mass", Audience: input, MediaID: "mid", Revision: d.Revision}
+	if scenario != "immediate" {
+		in.ScheduledAt = &when
+	}
+	j, err := s.StartPublication(ctx, scope, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.ScheduledAt != nil {
+		if scenario == "receipt conflict" {
+			// Another job owns this message ID. Every attempt to persist the returned ticket must conflict.
+			testdb.Exec(t, db, "INSERT INTO official_mass_batch (id,appid,msg_id,job_id,batch_index) VALUES(-1,?,'201',-1,1)", scope.AppID)
+		}
+		client, err := provider.New(upstream.URL, "ak_test", "unit-test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.ExternalPublishing = true
+		past := time.Now().UTC().Add(-time.Hour)
+		j.ScheduledAt, j.private.NextAt = &past, &past
+		j, err = s.persist(ctx, j)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stats, err := s.RunPublishDue(ctx, client.TaskAccess)
+		if err != nil || stats.Due != 1 || stats.Claimed != 1 || stats.Backlog != 0 || calls.Load() != 1 {
+			t.Fatal(stats, calls.Load(), err)
+		}
+		j, err = s.Jobs.get(ctx, scope, j.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch scenario {
+		case "receipt conflict":
+			if stats.Failed != 1 || j.Status != "submitting" {
+				t.Fatal(stats, j.Status)
+			}
+			return
+		case "reject and retry":
+			if stats.Failed != 1 || j.Status != "pending" || j.private.Retries != 1 {
+				t.Fatal(stats, j.Status)
+			}
+			return
+		}
+		if stats.Failed != 0 {
+			t.Fatal(stats)
+		}
+	}
+	if j.Status != "pending" || calls.Load() != 1 || len(j.private.Audience.OpenIDs) != 2 {
 		t.Fatalf("first: %v %s %d %d", err, j.Status, calls.Load(), len(j.private.Audience.OpenIDs))
 	}
 	if err = event(201); err != nil {
@@ -99,7 +159,7 @@ func TestMassEarlyCallbackAndResumption(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	j, err = s.executePublication(ctx, scope, j)
+	j, _, err = s.executePublication(ctx, scope, j)
 	if err != nil || j.Status != "processing" || calls.Load() != 2 {
 		t.Fatal(err, j.Status, calls.Load())
 	}

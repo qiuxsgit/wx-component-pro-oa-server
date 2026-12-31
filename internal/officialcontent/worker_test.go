@@ -115,11 +115,12 @@ func checkExternalSubmission(t *testing.T, disconnect bool) {
 	}
 	s.ExternalPublishing = true
 	var wg sync.WaitGroup
-	var claimed atomic.Int32
+	var claimed, failed atomic.Int32
 	for range 2 {
 		wg.Go(func() {
 			stats, err := s.RunPublishDue(t.Context(), client.TaskAccess)
 			claimed.Add(int32(stats.Claimed))
+			failed.Add(int32(stats.Failed))
 			if err != nil {
 				t.Error(err)
 			}
@@ -129,15 +130,17 @@ func checkExternalSubmission(t *testing.T, disconnect bool) {
 	s.Wx = old
 	result, err := s.GetPublishJob(ctx, scope, j.ID)
 	want := "succeeded"
+	var wantFailed int32
 	if disconnect {
 		want = "unknown"
+		wantFailed = 1
 	}
 	retry, retryErr := s.RunPublishDue(ctx, client.TaskAccess)
 	if retryErr != nil || retry.Due != 0 || retry.Claimed != 0 {
 		t.Fatal(retry, retryErr)
 	}
-	if err != nil || result.Status != want || submissions.Load() != 1 || claimed.Load() != 1 {
-		t.Fatalf("status=%s calls=%d err=%v", result.Status, submissions.Load(), err)
+	if err != nil || result.Status != want || submissions.Load() != 1 || claimed.Load() != 1 || failed.Load() != wantFailed {
+		t.Fatalf("status=%s calls=%d claimed=%d failed=%d err=%v", result.Status, submissions.Load(), claimed.Load(), failed.Load(), err)
 	}
 }
 

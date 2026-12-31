@@ -54,7 +54,7 @@ func TestScheduleEditsAndLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	job, err = s.executePublication(ctx, scope, job)
+	job, _, err = s.executePublication(ctx, scope, job)
 	if err != nil || job.Status != "succeeded" {
 		t.Fatalf("published=%+v %v", job, err)
 	}

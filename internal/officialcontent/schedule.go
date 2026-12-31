@@ -269,7 +269,8 @@ func (s *Service) StartPublication(ctx context.Context, scope Scope, in PublishI
 	if j.ScheduledAt != nil {
 		return j, nil
 	}
-	return s.executePublication(ctx, scope, j)
+	j, _, err = s.executePublication(ctx, scope, j)
+	return j, err
 }
 
 type JobControl struct {
@@ -408,13 +409,14 @@ func (s *Service) prepareDelivery(ctx context.Context, scope Scope, j *PublishJo
 	return nil
 }
 
-func (s *Service) executePublication(ctx context.Context, scope Scope, j PublishJob) (PublishJob, error) {
+func (s *Service) executePublication(ctx context.Context, scope Scope, j PublishJob) (PublishJob, bool, error) {
 	if j.Status != "pending" {
-		return j, ErrPublishRace
+		return j, false, ErrPublishRace
 	}
 	if err := s.prepareDelivery(ctx, scope, &j); err != nil {
 		j.pause(deliveryReason(err))
-		return s.persist(ctx, j)
+		paused, saveErr := s.persist(ctx, j)
+		return paused, false, saveErr
 	}
 	token, err := s.token(ctx, scope.AppID, true)
 	if err == nil {
@@ -422,7 +424,8 @@ func (s *Service) executePublication(ctx context.Context, scope Scope, j Publish
 	}
 	if err != nil {
 		j.pause(deliveryReason(err))
-		return s.persist(ctx, j)
+		paused, saveErr := s.persist(ctx, j)
+		return paused, false, saveErr
 	}
 	now := time.Now().UTC()
 	j.Status = "submitting"
@@ -437,7 +440,8 @@ func (s *Service) executePublication(ctx context.Context, scope Scope, j Publish
 		mass, err = j.massInput()
 		if err != nil {
 			j.pause(deliveryReason(err))
-			return s.persist(ctx, j)
+			paused, saveErr := s.persist(ctx, j)
+			return paused, false, saveErr
 		}
 		j.currentBatch().Status = "submitting"
 		// Separate the in-flight batch before sending. Unsubscribe events may
@@ -448,8 +452,14 @@ func (s *Service) executePublication(ctx context.Context, scope Scope, j Publish
 	// This version change claims the task before any irreversible request.
 	j, err = s.persist(ctx, j)
 	if err != nil {
-		return j, err
+		return j, false, err
 	}
+	result, err := s.submitClaimed(ctx, scope, j, token, mass)
+	return result, true, err
+}
+
+func (s *Service) submitClaimed(ctx context.Context, scope Scope, j PublishJob, token string, mass wxopen.MassInput) (PublishJob, error) {
+	var err error
 	if j.Mode == "mass" {
 		var ticket wxopen.MassTicket
 		ticket, err = s.Wx.SendMass(ctx, token, mass)

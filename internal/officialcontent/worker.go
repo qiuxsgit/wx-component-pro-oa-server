@@ -126,8 +126,8 @@ func (s *Service) runGroup(ctx context.Context, access checkCreator, group []Pub
 		wg.Go(func() {
 			run, done := context.WithTimeout(ctx, 50*time.Second)
 			defer done()
-			result, err := s.runOne(run, access, j)
-			if errors.Is(err, ErrPublishRace) {
+			result, claimed, err := s.runOne(run, access, j)
+			if !claimed && errors.Is(err, ErrPublishRace) {
 				return
 			}
 			if err != nil {
@@ -136,10 +136,12 @@ func (s *Service) runGroup(ctx context.Context, access checkCreator, group []Pub
 			if stats != nil {
 				mu.Lock()
 				defer mu.Unlock()
-				if result.ExecutedAt != nil && result.Version > j.Version {
+				if claimed {
 					stats.Claimed++
 				}
-				if err != nil || (result.Status != "processing" && result.Status != "succeeded") {
+				// An early success receipt advances the cursor before the next batch.
+				continuing := result.Status == "pending" && result.private.Cursor > j.private.Cursor
+				if err != nil || (!continuing && result.Status != "processing" && result.Status != "succeeded") {
 					stats.Failed++
 				}
 			}
@@ -148,9 +150,10 @@ func (s *Service) runGroup(ctx context.Context, access checkCreator, group []Pub
 	wg.Wait()
 }
 
-func (s *Service) runOne(ctx context.Context, access checkCreator, j PublishJob) (PublishJob, error) {
+func (s *Service) runOne(ctx context.Context, access checkCreator, j PublishJob) (PublishJob, bool, error) {
 	if j.Status == "submitting" {
-		return s.ageJob(ctx, j)
+		result, err := s.ageJob(ctx, j)
+		return result, false, err
 	}
 	a, err := access(ctx, j.tenantID, j.private.UserID, j.appID, j.private.Binding)
 	if err != nil {
@@ -159,7 +162,8 @@ func (s *Service) runOne(ctx context.Context, access checkCreator, j PublishJob)
 		} else {
 			j.pollLater()
 		}
-		return s.persist(ctx, j)
+		result, err := s.persist(ctx, j)
+		return result, false, err
 	}
 	ctx = provider.WithAccess(ctx, a)
 	scope := Scope{TenantID: j.tenantID, AppID: j.appID, Recheck: func(ctx context.Context) error {
@@ -182,9 +186,10 @@ func (s *Service) runOne(ctx context.Context, access checkCreator, j PublishJob)
 	j.pollLater()
 	j, err = s.persist(ctx, j)
 	if err != nil {
-		return j, err
+		return j, false, err
 	}
-	return s.RefreshPublishJob(ctx, scope, j.ID)
+	result, err := s.RefreshPublishJob(ctx, scope, j.ID)
+	return result, false, err
 }
 
 func (s *Service) RunPublishing(ctx context.Context, c *provider.Client) {
