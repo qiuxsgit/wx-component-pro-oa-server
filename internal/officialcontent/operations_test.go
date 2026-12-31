@@ -63,9 +63,15 @@ func TestOperationsScope(t *testing.T) {
 		t.Fatal(viewer, err)
 	}
 	today := time.Now().In(statsZone).AddDate(0, 0, -1).Format(time.DateOnly)
-	testdb.Exec(t, db, `INSERT INTO official_analytics_day(id,tenant_id,appid,ownership_binding,ref_date,payload) VALUES(-637,?,?,?,?,'{"Articles":{"1":{"title":"原生","msgid":"1","total":{"read_user":0}}}}')`, a.TenantID, a.AppID, "new", today)
+	testdb.Exec(t, db, `INSERT INTO official_analytics_day(id,tenant_id,appid,ownership_binding,ref_date,payload) VALUES(-637,?,?,?,?,'{"Delayed":true,"ArticleDelay":false,"Articles":{"1":{"title":"原生","msgid":"1","total":{"read_user":0}}}}')`, a.TenantID, a.AppID, "new", today)
 	metrics, err := s.Performance(ctx, scope)
 	if err != nil || len(metrics) != 1 || metrics[0].Read == nil || *metrics[0].Read != 0 || metrics[0].Share != nil {
+		t.Fatal(metrics, err)
+	}
+	// Older snapshots do not have an independent article delay flag.
+	testdb.Exec(t, db, `UPDATE official_analytics_day SET payload=JSON_REMOVE(payload,'$.ArticleDelay') WHERE tenant_id=? AND id=-637`, a.TenantID)
+	metrics, err = s.Performance(ctx, scope)
+	if err != nil || len(metrics) != 1 || metrics[0].Read != nil {
 		t.Fatal(metrics, err)
 	}
 }

@@ -278,6 +278,10 @@ func (s *Service) Performance(ctx context.Context, scope TopicScope) ([]Performa
 		}
 		latest := map[string]PerformanceRow{}
 		for date, d := range days {
+			delayed := d.Delayed
+			if d.ArticleDelay != nil {
+				delayed = *d.ArticleDelay
+			}
 			for id, a := range d.Articles {
 				if prev, ok := latest[id]; ok && prev.StatDate >= a.Total.Date {
 					continue
@@ -286,7 +290,7 @@ func (s *Service) Performance(ctx context.Context, scope TopicScope) ([]Performa
 				if row.Date == "" {
 					row.Date = date
 				}
-				if !d.Delayed && (d.ArticleDelay == nil || !*d.ArticleDelay) {
+				if !delayed {
 					row.Read, row.Share, row.Subscribe = a.Total.Read, a.Total.Share, a.Total.Subscribe
 				}
 				latest[id] = row
