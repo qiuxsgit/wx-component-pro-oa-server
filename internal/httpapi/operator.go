@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
-	"strconv"
 
 	"github.com/gin-gonic/gin"
 
@@ -15,18 +14,19 @@ import (
 var appIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
 
 type Sessions interface {
+	WorkspaceSession(context.Context, string, string, string) (provider.Workspace, error)
 	Session(context.Context, string, string, string) (provider.Operator, error)
 }
 
 func operatorRoutes(group *gin.RouterGroup, sessions Sessions) *gin.RouterGroup {
-	g := group.Group("/tenants/:tid/authorizers/:appid", func(c *gin.Context) {
+	tenant := group.Group("/tenants/:tid", func(c *gin.Context) {
 		if c.Request.Method != http.MethodGet && (c.GetHeader("Origin") != c.MustGet("oa.origins").(Origins).OA || c.GetHeader("X-Workspace-Request") != "1") {
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "access_denied"})
 			return
 		}
-		tid, appID := c.Param("tid"), c.Param("appid")
-		id, err := strconv.ParseInt(tid, 10, 64)
-		if err != nil || id <= 0 || strconv.FormatInt(id, 10) != tid || !appIDPattern.MatchString(appID) {
+		tid := c.Param("tid")
+		appID, accountRoute := c.Params.Get("appid")
+		if !positiveID(tid) || accountRoute && !appIDPattern.MatchString(appID) {
 			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "invalid_request"})
 			return
 		}
@@ -35,7 +35,18 @@ func operatorRoutes(group *gin.RouterGroup, sessions Sessions) *gin.RouterGroup 
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "session_expired"})
 			return
 		}
-		operator, err := sessions.Session(c.Request.Context(), tid, appID, cookie.Value)
+		var age int
+		if !accountRoute {
+			var op provider.Workspace
+			op, err = sessions.WorkspaceSession(c.Request.Context(), tid, cookie.Value, "")
+			age = op.SessionMaxAge
+			c.Set("oa.workspace", op)
+		} else {
+			var op provider.Operator
+			op, err = sessions.Session(c.Request.Context(), tid, appID, cookie.Value)
+			age = op.SessionMaxAge
+			c.Set("oa.operator", op)
+		}
 		switch {
 		case errors.Is(err, provider.ErrSession):
 			setHostCookie(c, oaCookie, "", -1)
@@ -45,14 +56,23 @@ func operatorRoutes(group *gin.RouterGroup, sessions Sessions) *gin.RouterGroup 
 		case err != nil:
 			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "temporarily_unavailable"})
 		default:
-			if operator.SessionMaxAge > 0 {
-				setHostCookie(c, oaCookie, cookie.Value, operator.SessionMaxAge)
+			if age > 0 {
+				setHostCookie(c, oaCookie, cookie.Value, age)
 			}
-			c.Set("oa.operator", operator)
 			c.Set("oa.session", cookie.Value)
 			c.Next()
 		}
 	})
+	workspace := tenant.Group("/workspace")
+	workspace.GET("/context", func(c *gin.Context) {
+		op := Workspace(c)
+		accounts := make([]provider.Account, 0, len(op.Accounts))
+		for _, a := range op.Accounts {
+			accounts = append(accounts, a.Account)
+		}
+		c.JSON(http.StatusOK, gin.H{"operator_id": op.OperatorID, "workspace_name": op.WorkspaceName, "role": op.Role, "permissions": op.Permissions, "accounts": accounts})
+	})
+	g := tenant.Group("/authorizers/:appid")
 	g.GET("/context", func(c *gin.Context) {
 		op := Operator(c)
 		c.JSON(http.StatusOK, gin.H{
@@ -65,4 +85,8 @@ func operatorRoutes(group *gin.RouterGroup, sessions Sessions) *gin.RouterGroup 
 
 func Operator(c *gin.Context) provider.Operator {
 	return c.MustGet("oa.operator").(provider.Operator)
+}
+
+func Workspace(c *gin.Context) provider.Workspace {
+	return c.MustGet("oa.workspace").(provider.Workspace)
 }

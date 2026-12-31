@@ -83,7 +83,9 @@ func RegisterConsole(r *gin.Engine, p ConsoleProvider) *gin.RouterGroup {
 	group.GET("/console", func(c *gin.Context) {
 		origin := c.MustGet("oa.origins").(Origins).Console
 		tid, app := c.Query("tid"), c.Query("appid")
-		if validTarget(tid, app, "overview") {
+		if validTarget(tid, app, "workspace") {
+			origin += "/tenants/" + tid + "/workbench"
+		} else if validTarget(tid, app, "overview") {
 			origin += "/tenants/" + tid
 			switch c.Query("page") {
 			case "notifications":
@@ -109,6 +111,8 @@ func randomHex() string { var buf [32]byte; rand.Read(buf[:]); return hex.Encode
 
 func validTarget(tid, app, page string) bool {
 	switch page {
+	case "workspace", "workspace/topics", "workspace/calendar":
+		return positiveID(tid) && app == ""
 	case "overview", "docs", "access-keys", "menu", "auto-reply", "subscription-notices", "template-messages", "editor", "fans", "analytics",
 		"content/drafts", "content/wechat-drafts", "content/materials", "content/records", "content/settings":
 		return positiveID(tid) && appIDPattern.MatchString(app)
@@ -160,7 +164,11 @@ func setHostCookie(c *gin.Context, name, value string, maxAge int) {
 func (o Origins) start(c *gin.Context) {
 	q, err := url.ParseQuery(c.Request.URL.RawQuery)
 	tid, app, page := q.Get("tid"), q.Get("appid"), q.Get("page")
-	if err != nil || len(q) != 3 || len(q["tid"]) != 1 || len(q["appid"]) != 1 || len(q["page"]) != 1 || !validTarget(tid, app, page) {
+	fields := 2
+	if app != "" {
+		fields++
+	}
+	if err != nil || len(q) != fields || len(q["tid"]) != 1 || len(q["appid"]) > 1 || len(q["page"]) != 1 || !validTarget(tid, app, page) {
 		c.String(400, "公众号工作台链接无效，请从控制台重新进入。")
 		return
 	}
@@ -230,7 +238,10 @@ func (o Origins) complete(c *gin.Context, p ConsoleProvider) {
 		return
 	}
 	setHostCookie(c, oaCookie, ref.Session, ref.MaxAge)
-	path := "/tenants/" + in.TenantID + "/authorizers/" + in.AppID
+	path := "/tenants/" + in.TenantID
+	if in.AppID != "" {
+		path += "/authorizers/" + in.AppID
+	}
 	if in.Page != "overview" {
 		path += "/" + in.Page
 	}

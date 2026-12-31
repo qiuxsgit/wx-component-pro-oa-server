@@ -86,3 +86,34 @@ func TestOfflineAccess(t *testing.T) {
 		t.Fatalf("%+v %v", b, err)
 	}
 }
+
+func TestWorkspaceSession(t *testing.T) {
+	const secret = "test-only credential"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		sig, err := accesskey.Parse(r.Header, time.Now())
+		if err != nil || !sig.Verify(r, body, secret) || r.URL.Path != "/api/v1/internal/oa/workspace-session" {
+			t.Error("wrong signed endpoint")
+		}
+		switch string(body) {
+		case `{"tenant_id":"42","session":"ref","creator_id":"9"}`:
+			_, _ = io.WriteString(w, `{"code":200,"data":{"operator_id":"91","can_take_over":true,"role":"owner","accounts":[{"appid":"wx1","binding":"current"}]}}`)
+		case `{"tenant_id":"42","session":"expired"}`:
+			_, _ = io.WriteString(w, `{"code":401,"subCode":40101}`)
+		default:
+			t.Error("unexpected payload")
+		}
+	}))
+	defer server.Close()
+	client, err := New(server.URL, "ak_test", secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op, err := client.WorkspaceSession(t.Context(), "42", "ref", "9")
+	if err != nil || !op.CanTakeOver || op.OperatorID != "91" || len(op.Accounts) != 1 || op.Accounts[0].Binding != "current" {
+		t.Fatal(op, err)
+	}
+	if _, err := client.WorkspaceSession(t.Context(), "42", "expired", ""); err != ErrSession {
+		t.Fatal(err)
+	}
+}

@@ -86,3 +86,10 @@ func TestOperatorRequiresOrigins(t *testing.T) {
 		}
 	}
 }
+
+func (s testSessions) WorkspaceSession(_ context.Context, tid, ref, creatorID string) (provider.Workspace, error) {
+	if tid != "42" || ref != strings.Repeat("c", 64) || creatorID != "" {
+		return provider.Workspace{}, provider.ErrForbidden
+	}
+	return provider.Workspace{OperatorID: "7", Role: "user", Accounts: []provider.WorkspaceAccount{{Account: provider.Account{AppID: "wx1"}, Binding: "current"}}}, s.err
+}

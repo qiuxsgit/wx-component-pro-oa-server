@@ -43,7 +43,7 @@ func (c *Client) ConsoleOrigins(ctx context.Context) (Origins, error) {
 
 type Handoff struct {
 	TenantID string `json:"tenant_id"`
-	AppID    string `json:"appid"`
+	AppID    string `json:"appid,omitempty"`
 	Page     string `json:"page"`
 	State    string `json:"state"`
 	Verifier string `json:"verifier"`
@@ -246,7 +246,7 @@ func (c *Client) Call(ctx context.Context, endpoint string, input, output any) e
 		return ErrUnavailable
 	}
 	switch {
-	case (endpoint == "session" || endpoint == "handoff" || endpoint == "message-access") && envelope.Code == 401 && envelope.SubCode == 40101:
+	case (endpoint == "session" || endpoint == "workspace-session" || endpoint == "handoff" || endpoint == "message-access") && envelope.Code == 401 && envelope.SubCode == 40101:
 		return ErrSession
 	case endpoint == "authorizer-token" && envelope.Code == 502 && envelope.SubCode == 50202:
 		return &wxopen.APIError{ErrCode: 61004}
@@ -259,4 +259,36 @@ func (c *Client) Call(ctx context.Context, endpoint string, input, output any) e
 	default:
 		return nil
 	}
+}
+
+type WorkspaceAccount struct {
+	Account
+	Binding string `json:"binding"`
+}
+
+type Workspace struct {
+	OperatorID    string             `json:"operator_id"`
+	WorkspaceName string             `json:"workspace_name"`
+	Role          string             `json:"role"`
+	Permissions   []string           `json:"permissions"`
+	SessionMaxAge int                `json:"session_max_age"`
+	Accounts      []WorkspaceAccount `json:"accounts"`
+	CanTakeOver   bool               `json:"can_take_over"`
+}
+
+// creatorID 仅在核验已共享选题的接管资格时传入。
+func (c *Client) WorkspaceSession(ctx context.Context, tid, session, creatorID string) (Workspace, error) {
+	var result Workspace
+	if session == "" {
+		return result, ErrSession
+	}
+	err := c.call(ctx, "workspace-session", struct {
+		TenantID  string `json:"tenant_id"`
+		Session   string `json:"session"`
+		CreatorID string `json:"creator_id,omitempty"`
+	}{tid, session, creatorID}, &result)
+	if err == nil && result.OperatorID == "" {
+		return Workspace{}, ErrUnavailable
+	}
+	return result, err
 }

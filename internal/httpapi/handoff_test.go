@@ -29,7 +29,11 @@ type handoffPlatform struct {
 
 func (p *handoffPlatform) Redeem(_ context.Context, in provider.Handoff) (provider.Reference, error) {
 	p.calls++
-	if in.TenantID != "42" || in.AppID != "wx_a" || in.Page != p.page || fmt.Sprintf("%x", sha256.Sum256([]byte(in.Verifier))) != p.challenge {
+	app := "wx_a"
+	if p.page == "workspace/topics" {
+		app = ""
+	}
+	if in.TenantID != "42" || in.AppID != app || in.Page != p.page || fmt.Sprintf("%x", sha256.Sum256([]byte(in.Verifier))) != p.challenge {
 		return provider.Reference{}, provider.ErrForbidden
 	}
 	return provider.Reference{Session: strings.Repeat("f", 64), MaxAge: 3600}, nil
@@ -246,5 +250,52 @@ func TestMCPPushHandoff(t *testing.T) {
 		if _, ok := operationQuery("editor", raw); ok != want {
 			t.Errorf("%s %v", raw, ok)
 		}
+	}
+}
+
+func TestWorkspaceHandoff(t *testing.T) {
+	const oa = "https://oa.example.com/api/oa/v1"
+	p := &handoffPlatform{origins: Origins{Console: "https://console.example.com", OA: "https://oa.example.com"}, page: "workspace/topics"}
+	r := New(func(context.Context) error { return nil })
+	RegisterConsole(r, p)
+	get := func(path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", oa+path, nil)
+		req.AddCookie(&http.Cookie{Name: oaCookie, Value: strings.Repeat("c", 64)})
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+	for _, query := range []string{"page=workspace&appid=wx", "page=workspace&appid=", "page=editor", "page=workspace/foo"} {
+		if w := get("/handoff/start?tid=42&" + query); w.Code != 400 {
+			t.Errorf("%s accepted", query)
+		}
+	}
+	if w := get("/tenants/42/authorizers//context"); w.Code != 400 {
+		t.Fatal("empty appid accepted")
+	}
+	w := get("/handoff/start?tid=42&page=workspace%2Ftopics")
+	if w.Code != 303 {
+		t.Fatalf("start %d", w.Code)
+	}
+	loc, _ := w.Result().Location()
+	if loc.Query().Has("appid") {
+		t.Fatal("unexpected appid")
+	}
+	p.challenge = loc.Query().Get("challenge")
+	req := httptest.NewRequest("POST", oa+"/handoff/complete", strings.NewReader("state="+loc.Query().Get("state")+"&code="+strings.Repeat("a", 64)))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", p.origins.Console)
+	req.AddCookie(w.Result().Cookies()[0])
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != 303 || w.Header().Get("Location") != "/tenants/42/workspace/topics?oa_handoff=1" {
+		t.Fatalf("complete %d %s", w.Code, w.Header().Get("Location"))
+	}
+	if w = get("/tenants/42/workspace/context"); w.Code != 200 || !strings.Contains(w.Body.String(), `"role":"user"`) || strings.Contains(w.Body.String(), "binding") {
+		t.Fatalf("workspace %d %s", w.Code, w.Body.String())
+	}
+	p.err = provider.ErrForbidden
+	if w = get("/tenants/42/workspace/context"); w.Code != 403 {
+		t.Fatal("revocation ignored")
 	}
 }
