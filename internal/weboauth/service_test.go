@@ -42,7 +42,7 @@ func TestOAuthFlow(t *testing.T) {
 		if err != nil || !strings.Contains(start.URL, "https://open.weixin.qq.com/connect/oauth2/authorize?") || !strings.Contains(start.URL, "component_appid=wx_component") {
 			t.Fatalf("start: %+v %v", start, err)
 		}
-		if !strings.Contains(start.URL, "redirect_uri="+url.QueryEscape(p.auth+"/h5/oauth/callback")) {
+		if !strings.Contains(start.URL, "redirect_uri="+url.QueryEscape(p.auth+"/oauth/callback")) {
 			t.Fatal("wrong callback")
 		}
 		if !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(start.State) {

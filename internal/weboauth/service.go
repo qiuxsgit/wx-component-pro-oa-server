@@ -188,7 +188,7 @@ func (s *Service) Start(ctx context.Context, ticket, host string) (StartResult, 
 	}
 	// WeChat documents this order and #wechat_redirect.
 	address := "https://open.weixin.qq.com/connect/oauth2/authorize?appid=" + url.QueryEscape(p.AppID) +
-		"&redirect_uri=" + url.QueryEscape(origin+"/h5/oauth/callback") + "&response_type=code&scope=snsapi_userinfo&state=" + state +
+		"&redirect_uri=" + url.QueryEscape(origin+"/oauth/callback") + "&response_type=code&scope=snsapi_userinfo&state=" + state +
 		"&component_appid=" + url.QueryEscape(authorization.ComponentAppID) + "#wechat_redirect"
 	return StartResult{URL: address, State: state, Browser: browser}, nil
 }
