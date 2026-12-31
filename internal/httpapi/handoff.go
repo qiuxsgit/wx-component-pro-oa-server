@@ -49,7 +49,7 @@ type ConsoleProvider interface {
 	Redeem(context.Context, provider.Handoff) (provider.Reference, error)
 }
 
-func RegisterConsole(r *gin.Engine, p ConsoleProvider) *gin.RouterGroup {
+func RegisterConsole(r *gin.Engine, p ConsoleProvider, register ...func(*gin.RouterGroup)) *gin.RouterGroup {
 	console := r.Group("/api/oa/v1", noStore, func(c *gin.Context) {
 		current, err := p.ConsoleOrigins(c.Request.Context())
 		if err != nil {
@@ -104,7 +104,7 @@ func RegisterConsole(r *gin.Engine, p ConsoleProvider) *gin.RouterGroup {
 		}
 		c.Redirect(http.StatusFound, origin)
 	})
-	return operatorRoutes(console, p)
+	return operatorRoutes(console, p, register...)
 }
 
 func randomHex() string { var buf [32]byte; rand.Read(buf[:]); return hex.EncodeToString(buf[:]) }

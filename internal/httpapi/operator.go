@@ -18,7 +18,7 @@ type Sessions interface {
 	Session(context.Context, string, string, string) (provider.Operator, error)
 }
 
-func operatorRoutes(group *gin.RouterGroup, sessions Sessions) *gin.RouterGroup {
+func operatorRoutes(group *gin.RouterGroup, sessions Sessions, register ...func(*gin.RouterGroup)) *gin.RouterGroup {
 	tenant := group.Group("/tenants/:tid", func(c *gin.Context) {
 		if c.Request.Method != http.MethodGet && (c.GetHeader("Origin") != c.MustGet("oa.origins").(Origins).OA || c.GetHeader("X-Workspace-Request") != "1") {
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "access_denied"})
@@ -72,6 +72,9 @@ func operatorRoutes(group *gin.RouterGroup, sessions Sessions) *gin.RouterGroup 
 		}
 		c.JSON(http.StatusOK, gin.H{"operator_id": op.OperatorID, "workspace_name": op.WorkspaceName, "role": op.Role, "permissions": op.Permissions, "accounts": accounts})
 	})
+	for _, routes := range register {
+		routes(workspace)
+	}
 	g := tenant.Group("/authorizers/:appid")
 	g.GET("/context", func(c *gin.Context) {
 		op := Operator(c)

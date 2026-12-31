@@ -84,7 +84,7 @@ func run(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		operators := httpapi.RegisterConsole(handler, client)
+
 		if err := migration.EnsureSequences(ctx, db, rdb); err != nil {
 			return fmt.Errorf("初始化运营取号: %w", err)
 		}
@@ -97,6 +97,7 @@ func run(ctx context.Context) error {
 			Wx:     wxopen.NewClient(), Profiles: client, Tokens: provider.Tokens{Client: client}, Cache: locks,
 			Jobs: officialcontent.NewRepository(db, ids), Storage: filestorage.New(client),
 		})
+		operators := httpapi.RegisterConsole(handler, client, httpapi.WorkspaceRoutes(content, client))
 		images := officialcontent.NewImageJobs(content, client)
 		replies := officialreply.NewRepository(db, ids)
 		menus := officialmenu.New(db, ids, content)

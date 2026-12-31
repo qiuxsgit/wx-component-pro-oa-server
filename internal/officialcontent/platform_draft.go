@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/provider"
 )
 
 type PlatformArticle struct {
@@ -87,9 +89,13 @@ func scanPlatformDraft(row jobScanner) (PlatformDraft, error) {
 	return draft, nil
 }
 
+// Unplanned legacy drafts retain their original tenant and app scope. Once
+// assigned, an old generation must not reappear as an unplanned draft.
+const draftBindingFilter = " AND NOT EXISTS (SELECT 1 FROM official_content_plan cp WHERE cp.draft_id=official_platform_draft.id AND cp.ownership_binding<>?)"
+
 func (r *Repository) platformDraft(ctx context.Context, scope Scope, id int64) (PlatformDraft, error) {
 	return scanPlatformDraft(r.db.QueryRowContext(ctx, "SELECT "+platformDraftColumns+
-		" FROM official_platform_draft WHERE tenant_id=? AND appid=? AND id=?", scope.TenantID, scope.AppID, id))
+		" FROM official_platform_draft WHERE tenant_id=? AND appid=? AND id=?"+draftBindingFilter, scope.TenantID, scope.AppID, id, provider.Current(ctx).Binding))
 }
 
 // ReadPlatformDraft returns the stored version without reconciling expired push attempts.
@@ -135,12 +141,12 @@ func (s *Service) GetPlatformDraft(ctx context.Context, scope Scope, id int64) (
 }
 
 func (s *Service) ListPlatformDrafts(ctx context.Context, scope Scope, offset, limit int, query ...string) ([]PlatformDraft, int, error) {
-	predicate := " FROM official_platform_draft WHERE tenant_id=? AND appid=?"
-	args := []any{scope.TenantID, scope.AppID}
+	predicate := " FROM official_platform_draft WHERE tenant_id=? AND appid=?" + draftBindingFilter
+	args := []any{scope.TenantID, scope.AppID, provider.Current(ctx).Binding}
 	if len(query) > 0 && strings.TrimSpace(query[0]) != "" {
-		predicate += ` AND EXISTS (SELECT 1 FROM JSON_TABLE(articles, '$[*]'
-			COLUMNS(title VARCHAR(1024) PATH '$.title')) AS a WHERE LOCATE(?,a.title)>0)`
-		args = append(args, strings.TrimSpace(query[0]))
+		predicate += ` AND JSON_SEARCH(articles,'one',?,'!','$[*].title') IS NOT NULL`
+		term := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(strings.TrimSpace(query[0]))
+		args = append(args, "%"+term+"%")
 	}
 	var total int
 	if err := s.Jobs.db.QueryRowContext(ctx, "SELECT COUNT(*)"+predicate, args...).Scan(&total); err != nil {
@@ -202,8 +208,16 @@ func (s *Service) preparePlatformArticle(ctx context.Context, scope Scope, artic
 }
 
 func (s *Service) CreatePlatformDraft(ctx context.Context, scope Scope, articles []PlatformArticle) (PlatformDraft, error) {
+	id, err := s.insertPlatformDraft(ctx, s.Jobs.db, scope, articles)
+	if err != nil {
+		return PlatformDraft{}, err
+	}
+	return s.GetPlatformDraft(ctx, scope, id)
+}
+
+func (s *Service) insertPlatformDraft(ctx context.Context, w draftAssetWriter, scope Scope, articles []PlatformArticle) (int64, error) {
 	if len(articles) < 1 || len(articles) > 8 {
-		return PlatformDraft{}, InputError("每组草稿可保存 1 至 8 篇文章")
+		return 0, InputError("每组草稿可保存 1 至 8 篇文章")
 	}
 	articles = slices.Clone(articles)
 	assets := make(map[int64]bool)
@@ -212,24 +226,24 @@ func (s *Service) CreatePlatformDraft(ctx context.Context, scope Scope, articles
 		article.ID = rand.Text()
 		article.ArticleRevision, article.ArticleURL = "", ""
 		if err := s.preparePlatformArticle(ctx, scope, article, assets); err != nil {
-			return PlatformDraft{}, err
+			return 0, err
 		}
 	}
 	raw, err := json.Marshal(articles)
 	if err != nil {
-		return PlatformDraft{}, err
+		return 0, err
 	}
 	var id int64
 	err = s.Jobs.ids.Insert(ctx, "official_platform_draft", func(next int64) error {
 		id = next
-		_, err := s.Jobs.db.ExecContext(ctx, "INSERT INTO official_platform_draft (id,tenant_id,appid,articles) VALUES (?,?,?,?)",
+		_, err := w.ExecContext(ctx, "INSERT INTO official_platform_draft (id,tenant_id,appid,articles) VALUES (?,?,?,?)",
 			id, scope.TenantID, scope.AppID, raw)
 		return err
 	})
 	if err != nil {
-		return PlatformDraft{}, err
+		return 0, err
 	}
-	return s.GetPlatformDraft(ctx, scope, id)
+	return id, nil
 }
 
 func platformPublishing(state string) bool {

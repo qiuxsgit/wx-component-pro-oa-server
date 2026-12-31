@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/provider"
 )
 
 const pushColumns = "id,draft_version,media_id,state,started_at,articles,baseline"
@@ -213,14 +215,14 @@ func (s *Service) PlatformDraftLink(ctx context.Context, scope Scope, mediaID st
 		return 0, false, nil
 	}
 	var id, tenantID int64
-	var current bool
-	err := s.Jobs.db.QueryRowContext(ctx, `SELECT l.tenant_id,l.draft_id,l.media_id=(`+currentWechatMedia+`)
+	var current, visible bool
+	err := s.Jobs.db.QueryRowContext(ctx, `SELECT l.tenant_id,l.draft_id,l.media_id=(`+currentWechatMedia+`),TRUE`+draftBindingFilter+`
 		FROM official_draft_push_link l JOIN official_platform_draft ON official_platform_draft.id=l.draft_id
-		WHERE l.appid=? AND l.media_id=?`, scope.AppID, mediaID).Scan(&tenantID, &id, &current)
+		WHERE l.appid=? AND l.media_id=?`, provider.Current(ctx).Binding, scope.AppID, mediaID).Scan(&tenantID, &id, &current, &visible)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, false, nil
 	}
-	if err == nil && tenantID != scope.TenantID {
+	if err == nil && (!visible || tenantID != scope.TenantID) {
 		return 0, false, ErrManagedDraft
 	}
 	return id, current, err

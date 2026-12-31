@@ -8,6 +8,8 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+
+	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/provider"
 )
 
 // Only persisted fields identify a version. Published links are filled at read time.
@@ -167,8 +169,8 @@ func (r *Repository) editPlatformArticle(ctx context.Context, scope Scope, id in
 	}
 	defer tx.Rollback() //nolint:errcheck // No-op after commit.
 	const where = " WHERE tenant_id=? AND appid=? AND id=?"
-	const read = "SELECT " + platformDraftColumns + " FROM official_platform_draft" + where + " FOR UPDATE"
-	draft, err := scanPlatformDraft(tx.QueryRowContext(ctx, read, scope.TenantID, scope.AppID, id))
+	const read = "SELECT " + platformDraftColumns + " FROM official_platform_draft" + where + draftBindingFilter + " FOR UPDATE"
+	draft, err := scanPlatformDraft(tx.QueryRowContext(ctx, read, scope.TenantID, scope.AppID, id, provider.Current(ctx).Binding))
 	if err != nil {
 		return draft, err
 	}
@@ -196,7 +198,7 @@ func (r *Repository) editPlatformArticle(ctx context.Context, scope Scope, id in
 	if err != nil {
 		return PlatformDraft{}, err
 	}
-	saved, err := scanPlatformDraft(tx.QueryRowContext(ctx, read, scope.TenantID, scope.AppID, id))
+	saved, err := scanPlatformDraft(tx.QueryRowContext(ctx, read, scope.TenantID, scope.AppID, id, provider.Current(ctx).Binding))
 	if err != nil {
 		return PlatformDraft{}, err
 	}

@@ -21,6 +21,9 @@ func AuditOperation(c *gin.Context, action string) {
 	if sub != 0 {
 		code = sub
 	}
+	auditConsole(c, a, action, code)
+}
+func auditConsole(c *gin.Context, a provider.Access, action string, code int) {
 	data, _ := c.Get("oa.detail")
 	id := httpx.RequestID(c)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 3*time.Second)
