@@ -299,3 +299,9 @@ func TestWorkspaceHandoff(t *testing.T) {
 		t.Fatal("revocation ignored")
 	}
 }
+
+func TestMiniLinkHandoff(t *testing.T) {
+	if !validTarget("1", "wx1", "mini-links") || validTarget("1", "", "mini-links") {
+		t.Fatal("mini-links requires an account")
+	}
+}
