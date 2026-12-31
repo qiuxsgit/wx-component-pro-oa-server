@@ -55,6 +55,19 @@ func TestTopicAssignments(t *testing.T) {
 	if _, err = s.SaveTopic(ctx, owner, topic.ID, input); !errors.Is(err, ErrRevision) {
 		t.Fatal(err)
 	}
+	// The creator opened the editor with A only, then regained B before saving.
+	limited := owner
+	limited.Bindings = map[string]string{"a": "1"}
+	opened, err := s.GetTopic(ctx, limited, topic.ID)
+	if err != nil || len(opened.Plans) != 1 {
+		t.Fatal(opened, err)
+	}
+	input.Version = opened.Version
+	input.Plans = []PlanInput{{AppID: "a", ID: opened.Plans[0].ID}}
+	topic, err = s.SaveTopic(ctx, owner, topic.ID, input)
+	if err != nil || len(topic.Plans) != 2 {
+		t.Fatal("unlisted assignment was lost", topic, err)
+	}
 	input.Version = topic.Version
 	av, err := s.GetTopic(ctx, a, topic.ID)
 	if err != nil || len(av.Plans) != 1 || av.Plans[0].AppID != "a" || av.Notes != "共享资料" {
@@ -72,7 +85,15 @@ func TestTopicAssignments(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.CanTakeOver = func(id int64) (bool, error) { return id == 1, nil }
-	input.Plans = []PlanInput{}
+	input.Plans = []PlanInput{{AppID: "b", ID: p.ID, Withdraw: true}}
+	if _, err = s.SaveTopic(ctx, a, topic.ID, input); !errors.Is(err, provider.ErrForbidden) {
+		t.Fatal(err)
+	}
+	input.Plans = []PlanInput{{AppID: "a", ID: p.ID, Withdraw: true}}
+	if _, err = s.SaveTopic(ctx, a, topic.ID, input); !errors.Is(err, ErrRevision) {
+		t.Fatal(err)
+	}
+	input.Plans = []PlanInput{{AppID: "a", ID: av.Plans[0].ID, Withdraw: true}}
 	edited, err := s.SaveTopic(ctx, a, topic.ID, input)
 	if err != nil || len(edited.Plans) != 0 {
 		t.Fatal(edited, err)
@@ -108,6 +129,7 @@ func TestTopicAssignments(t *testing.T) {
 		t.Fatal(next, err)
 	}
 	input.Version = next.Version
+	input.Plans = []PlanInput{{AppID: "b", ID: p.ID, Withdraw: true}}
 	if _, err = s.SaveTopic(ctx, owner, topic.ID, input); err == nil {
 		t.Fatal("removed started plan")
 	}

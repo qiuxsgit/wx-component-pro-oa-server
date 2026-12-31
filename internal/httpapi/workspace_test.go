@@ -101,6 +101,16 @@ func TestWorkspaceWriteAuditScope(t *testing.T) {
 		testdb.Exec(t, db, "DELETE FROM official_content_plan WHERE id=?", id)
 		testdb.Exec(t, db, "DELETE FROM official_topic WHERE id=?", topic.ID)
 	})
+	path := "/topics/" + strconv.FormatInt(topic.ID, 10)
+	body = write("PATCH", path, `{"title":"共享选题","version":"1","plans":[{"appid":"wx1","id":"`+id+`","withdraw":true}]}`, record{Action: "oa.topic.update", Code: 200})
+	if json.Unmarshal([]byte(body), &topic) != nil || len(topic.Plans) != 0 {
+		t.Fatal("explicit withdrawal failed", body)
+	}
+	body = write("PATCH", path, `{"title":"共享选题","version":"2","plans":[{"appid":"wx1"}]}`, record{Action: "oa.topic.update", Code: 200})
+	if json.Unmarshal([]byte(body), &topic) != nil || len(topic.Plans) != 1 {
+		t.Fatal(body)
+	}
+	id = strconv.FormatInt(topic.Plans[0].ID, 10)
 	write("POST", "/plans/0/start", "{}", record{Action: "oa.workspace.denied", Code: 404})
 	write("POST", "/plans/"+id+"/start", "{}", record{"oa.plan.start", "wx1", "current", 200})
 	write("PUT", "/plans/date", `{"appid":"wx1","id":"`+id+`","version":"2","date":"2040-01-01"}`, record{"oa.plan.date", "wx1", "current", 200})

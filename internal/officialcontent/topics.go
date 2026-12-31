@@ -47,9 +47,10 @@ type TopicInput struct {
 }
 
 type PlanInput struct {
-	AppID string `json:"appid"`
-	ID    int64  `json:"id,string,omitempty"`
-	Date  string `json:"date,omitempty"`
+	Withdraw bool   `json:"withdraw,omitempty"`
+	AppID    string `json:"appid"`
+	ID       int64  `json:"id,string,omitempty"`
+	Date     string `json:"date,omitempty"`
 }
 
 type PlanDate struct {
@@ -217,12 +218,12 @@ func (s *Service) SaveTopic(ctx context.Context, scope TopicScope, id int64, in 
 	return saved, tx.Commit()
 }
 
-// Existing assignments are retained by ID; only the dedicated versioned date
-// endpoint can change their schedule. Hidden accounts never enter this diff.
+// Apply explicit changes only. A newly visible assignment may have been
+// absent when the editor opened, without any change to the topic version.
 func (s *Service) mergePlans(ctx context.Context, tx *sql.Tx, scope TopicScope, topicID int64, current []ContentPlan, plans []PlanInput) error {
-	remaining := map[string]ContentPlan{}
+	assigned := map[string]ContentPlan{}
 	for _, p := range current {
-		remaining[p.AppID] = p
+		assigned[p.AppID] = p
 	}
 	seen := map[string]bool{}
 	for _, p := range plans {
@@ -233,15 +234,22 @@ func (s *Service) mergePlans(ctx context.Context, tx *sql.Tx, scope TopicScope, 
 			return InputError("请检查分配账号和计划日")
 		}
 		seen[p.AppID] = true
-		old := remaining[p.AppID]
-		if old.ID != p.ID {
+		old := assigned[p.AppID]
+		if old.ID != p.ID || p.Withdraw && old.ID == 0 {
 			return ErrRevision
 		}
 		if old.ID != 0 {
 			if p.Date != "" && p.Date != old.Date {
 				return ErrRevision
 			}
-			delete(remaining, p.AppID)
+			if p.Withdraw {
+				if old.DraftID != 0 {
+					return InputError("已开始写作的账号无法撤回")
+				}
+				if _, err := tx.ExecContext(ctx, "DELETE FROM official_content_plan WHERE tenant_id=? AND id=? AND draft_id IS NULL", scope.TenantID, old.ID); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		id, err := s.Jobs.ids.Next(ctx, "official_content_plan")
@@ -251,14 +259,6 @@ func (s *Service) mergePlans(ctx context.Context, tx *sql.Tx, scope TopicScope, 
 		_, err = tx.ExecContext(ctx, `INSERT INTO official_content_plan(id,tenant_id,topic_id,appid,ownership_binding,plan_date)
  VALUES(?,?,?,?,?,NULLIF(?,''))`, id, scope.TenantID, topicID, p.AppID, scope.Bindings[p.AppID], p.Date)
 		if err != nil {
-			return err
-		}
-	}
-	for _, p := range remaining {
-		if p.DraftID != 0 {
-			return InputError("已开始写作的账号无法撤回")
-		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM official_content_plan WHERE tenant_id=? AND id=? AND draft_id IS NULL", scope.TenantID, p.ID); err != nil {
 			return err
 		}
 	}
