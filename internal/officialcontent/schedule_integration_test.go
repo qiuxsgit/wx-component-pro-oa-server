@@ -20,7 +20,7 @@ func TestScheduleEditsAndLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	when := time.Now().Add(time.Hour)
+	when := time.Now().Add(time.Hour).Truncate(5 * time.Minute)
 	in := PublishInput{MediaID: remote.MediaID, Revision: remote.Revision, Mode: "publish", ScheduledAt: &when}
 	if _, err = s.StartPublication(ctx, scope, in); err == nil {
 		t.Fatal("missing version confirmation accepted")
@@ -33,6 +33,10 @@ func TestScheduleEditsAndLock(t *testing.T) {
 	job, err := s.StartPublication(ctx, scope, in)
 	if err != nil || job.Status != "pending" {
 		t.Fatal(job, err)
+	}
+	offGrid := when.Add(time.Minute)
+	if _, err = s.ControlPublication(ctx, scope, job.ID, JobControl{Action: "reschedule", Version: job.Version, ScheduledAt: &offGrid}); err != invalidSchedule {
+		t.Fatal("off-grid reschedule", err)
 	}
 	if err = s.checkDraftIdle(ctx, scope.AppID, d.WechatMediaID); !errors.Is(err, ErrDraftBusy) {
 		t.Fatal(err)

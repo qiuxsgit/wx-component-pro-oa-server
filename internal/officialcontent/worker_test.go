@@ -22,7 +22,7 @@ func TestOverduePublicationRevoked(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := provider.WithAccess(t.Context(), provider.Access{UserID: 42, Binding: "v1", Verified: true, FuncIDs: []int{7, 11}, Permissions: []string{"oa.publish"}})
-	when := time.Now().Add(24 * time.Hour)
+	when := time.Now().Add(24 * time.Hour).Truncate(5 * time.Minute)
 	j, err := s.StartPublication(ctx, scope, PublishInput{MediaID: d.WechatMediaID, Revision: remote.Revision, ScheduledAt: &when})
 	if err != nil {
 		t.Fatal(err)
@@ -51,7 +51,7 @@ func TestOverdueTwoWorkersOnlySubmitOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := provider.WithAccess(t.Context(), provider.Access{UserID: 42, Binding: "bound", Verified: true, FuncIDs: []int{7, 11}, Permissions: []string{"oa.publish"}})
-	when := time.Now().Add(time.Hour)
+	when := time.Now().Add(time.Hour).Truncate(5 * time.Minute)
 	in := PublishInput{Mode: "publish", MediaID: d.WechatMediaID, Revision: remote.Revision, ScheduledAt: &when}
 	j, err := s.StartPublication(ctx, scope, in)
 	if err != nil {

@@ -121,6 +121,19 @@ func (s *Service) audienceLabel(ctx context.Context, scope Scope, a Audience) (s
 	return title, nil
 }
 
+const invalidSchedule = InputError("请选择未来一个月内的五分钟整档，秒数必须为零")
+
+func validSchedule(now, when time.Time) bool {
+	if !when.After(now) || !when.Equal(when.Truncate(5*time.Minute)) {
+		return false
+	}
+	now = now.In(time.FixedZone("CST", 8*3600))
+	year, month, day := now.Date()
+	lastDay := time.Date(year, month+2, 0, 0, 0, 0, 0, now.Location()).Day()
+	limit := now.AddDate(0, 1, min(day, lastDay)-day)
+	return !when.After(limit)
+}
+
 func (s *Service) StartPublication(ctx context.Context, scope Scope, in PublishInput) (PublishJob, error) {
 	var j PublishJob
 	if in.Mode == "" {
@@ -140,8 +153,8 @@ func (s *Service) StartPublication(ctx context.Context, scope Scope, in PublishI
 	j.private.NextAt = &now
 	if in.ScheduledAt != nil {
 		when := in.ScheduledAt.UTC()
-		if !when.After(now) {
-			return j, InputError("请选择未来的执行时间")
+		if !validSchedule(now, when) {
+			return j, invalidSchedule
 		}
 		j.ScheduledAt = &when
 		j.private.NextAt = &when
@@ -288,8 +301,8 @@ func (s *Service) ControlPublication(ctx context.Context, scope Scope, id int64,
 		case "run":
 			j.private.NextAt = &now
 		default:
-			if in.ScheduledAt == nil || !in.ScheduledAt.After(now) {
-				return j, InputError("请选择未来的定时时间")
+			if in.ScheduledAt == nil || !validSchedule(now, *in.ScheduledAt) {
+				return j, invalidSchedule
 			}
 			when := in.ScheduledAt.UTC()
 			j.ScheduledAt = &when
