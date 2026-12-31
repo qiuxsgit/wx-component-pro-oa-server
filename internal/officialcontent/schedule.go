@@ -24,6 +24,8 @@ func (s *Service) DraftStatus(ctx context.Context, scope Scope, d *Draft) error 
 			return err
 		}
 		d.PlatformRevision, d.PlatformChanged = p.Revision, p.Revision != p.PushedRevision
+		d.PushMatched = p.WechatMediaID == d.MediaID && p.wechatRevision != "" &&
+			p.wechatRevision == revision(wechatDraftFingerprints(d.Articles))
 	}
 	d.ActiveJobID, err = s.ActiveJob(ctx, scope, d.MediaID)
 	return err

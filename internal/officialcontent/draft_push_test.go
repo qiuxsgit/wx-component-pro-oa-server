@@ -46,6 +46,27 @@ func TestWechatHarmlessRewriteDoesNotConflict(t *testing.T) {
 	}
 }
 
+func checkPushMatch(t *testing.T, s *Service, scope Scope, draft PlatformDraft, articles []wxopen.OfficialArticle, want bool) {
+	t.Helper()
+	detail := formatDraft(draft.WechatMediaID, articles)
+	if err := s.DraftStatus(t.Context(), scope, &detail); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(detail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		Matched bool `json:"push_matched"`
+	}
+	if err := json.Unmarshal(data, &result); err != nil {
+		t.Fatal(err)
+	}
+	if !detail.PlatformCurrent || detail.PlatformRevision != draft.Revision || detail.PlatformChanged || result.Matched != want {
+		t.Fatalf("current=%t revision=%s platform changed=%t matched=%t, want matched=%t", detail.PlatformCurrent, detail.PlatformRevision, detail.PlatformChanged, result.Matched, want)
+	}
+}
+
 func TestPushUsesWechatReadbackAsBaseline(t *testing.T) {
 	s, scope := platformDraftFixture(t)
 	article := testPushArticles()[0]
@@ -77,6 +98,10 @@ func TestPushUsesWechatReadbackAsBaseline(t *testing.T) {
 	if err != nil || draft.WechatState != "pushed" || draft.wechatRevision != revision(wechatDraftFingerprints(group.Articles)) {
 		t.Fatalf("readback: %s %s %v", draft.WechatState, draft.PushError, err)
 	}
+	checkPushMatch(t, s, scope, draft, group.Articles, true)
+	edited := remote
+	edited.Content = "<p>手机预览后外部修改</p>"
+	checkPushMatch(t, s, scope, draft, []wxopen.OfficialArticle{platformWechatArticle(edited)}, false)
 	selected := formatDraft(draft.WechatMediaID, group.Articles)
 	// A later change on WeChat must still stop publication, even if it only affects layout.
 	remote.Content = "<section style='color:red'>" + remote.Content + "</section>"
@@ -141,6 +166,7 @@ func TestPushSucceedsWhenWechatReadbackFails(t *testing.T) {
 			t.Fatalf("push %d: %s %s %v", i, d.WechatState, d.PushError, err)
 		}
 	}
+	checkPushMatch(t, s, scope, d, remote.Articles, false)
 	if _, err := submitWechatFixture(t, s, scope, d); err != nil {
 		t.Fatal(err)
 	}

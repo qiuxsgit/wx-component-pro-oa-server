@@ -16,6 +16,7 @@ import (
 )
 
 type Draft struct {
+	PushMatched      bool                     `json:"push_matched,omitempty"`
 	PlatformRevision string                   `json:"platform_revision,omitempty"`
 	PlatformChanged  bool                     `json:"platform_changed,omitempty"`
 	ActiveJobID      int64                    `json:"active_job_id,string,omitempty"`
