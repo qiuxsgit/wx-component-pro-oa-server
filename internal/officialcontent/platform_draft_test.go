@@ -302,3 +302,26 @@ func TestPlatformArticlePatchValidatesOnlySubmittedFields(t *testing.T) {
 		}
 	}
 }
+
+func TestPlatformTableHTML(t *testing.T) {
+	raw := `<table><tbody><tr><th colspan="2" style="vertical-align: top">标题</th></tr><tr><td rowspan="2" style="vertical-align: bottom; width: 52%">甲</td><td>乙</td></tr><tr><td>丙</td></tr></tbody></table>`
+	if got := sanitizePlatformContent(raw); got != raw || sanitizePlatformContent(got) != got {
+		t.Fatal(got)
+	}
+	bad := `<p rowspan="2" style="vertical-align: top">正文</p><table><tr><td colspan="99999999" rowspan="-1" style="vertical-align: url(foo)">安全</td></tr></table>`
+	if got := sanitizePlatformContent(bad); got != `<p>正文</p><table><tbody><tr><td>安全</td></tr></tbody></table>` {
+		t.Fatal(got)
+	}
+}
+
+func TestTableColumnProportions(t *testing.T) {
+	body := sanitizePlatformContent(`<table><tr><td colspan="2" data-oa-widths="52,24">甲</td><td data-oa-widths="url(bad)">乙</td></tr></table>`)
+	if !strings.Contains(body, `data-oa-widths="52,24"`) || strings.Contains(body, "bad") {
+		t.Fatal(body)
+	}
+	root := parsePlatformHTML(body)
+	renderWechatPresets(root)
+	if strings.Contains(renderPlatformHTML(root), "data-oa-widths") {
+		t.Fatal("editor metadata sent to WeChat")
+	}
+}

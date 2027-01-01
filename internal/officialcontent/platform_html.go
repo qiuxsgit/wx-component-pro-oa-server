@@ -17,6 +17,7 @@ var platformTags = []string{miniTag, profileTag, "p", "div", "span", "br", "b", 
 var platformLength = regexp.MustCompile(`^(0|[0-9]{1,3}(\.[0-9]{1,2})?(px|%|em)?)$`)
 var platformColor = regexp.MustCompile(`^(#[0-9a-fA-F]{3,8}|[a-zA-Z]{1,20}|rgba?\([0-9., %]+\))$`)
 
+var tableWidths = regexp.MustCompile(`^[0-9]{1,2}(\.[0-9]{1,2})?(,[0-9]{1,2}(\.[0-9]{1,2})?)+$`)
 var platformAccent = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 var platformBorder = regexp.MustCompile(`^[1-4]px solid (#[0-9a-fA-F]{6}|rgb\([0-9, ]+\))$`)
 
@@ -33,7 +34,7 @@ func wechatContentImage(raw string) bool {
 	return slices.Contains([]string{"mmbiz.qpic.cn", "mmbiz.qlogo.cn", "mmbiz.weixin.qq.com", "res.wx.qq.com"}, strings.ToLower(uri.Hostname()))
 }
 
-func platformStyle(style string) string {
+func platformStyle(style string, cell bool) string {
 	var kept []string
 	var top string
 	for _, item := range strings.Split(style, ";") {
@@ -41,6 +42,8 @@ func platformStyle(style string) string {
 		key, value = strings.TrimSpace(strings.ToLower(key)), strings.TrimSpace(value)
 		var valid bool
 		switch key {
+		case "vertical-align":
+			valid = cell && slices.Contains([]string{"top", "middle", "bottom"}, value)
 		case "text-align":
 			valid = slices.Contains([]string{"left", "center", "right", "justify"}, value)
 		case "font-family":
@@ -149,14 +152,24 @@ func cleanPlatformAttributes(node *html.Node) {
 	if lazy := platformAttribute(node, "data-src"); !wechatContentImage(image) && wechatContentImage(lazy) {
 		image = lazy
 	}
+	cell := node.Data == "td" || node.Data == "th"
 	kept := make([]html.Attribute, 0, len(node.Attr))
 	for _, attr := range node.Attr {
 		if attr.Namespace != "" {
 			continue
 		}
 		switch attr.Key {
+		case "data-oa-widths":
+			count, _ := strconv.Atoi(platformAttribute(node, "colspan"))
+			if cell && count <= 1000 && count == strings.Count(attr.Val, ",")+1 && tableWidths.MatchString(attr.Val) {
+				kept = append(kept, attr)
+			}
+		case "rowspan", "colspan":
+			if n, err := strconv.Atoi(attr.Val); cell && err == nil && n > 0 && n <= 1000 {
+				kept = append(kept, html.Attribute{Key: attr.Key, Val: strconv.Itoa(n)})
+			}
 		case "style":
-			if style := platformStyle(attr.Val); style != "" {
+			if style := platformStyle(attr.Val, cell); style != "" {
 				kept = append(kept, html.Attribute{Key: "style", Val: style})
 			}
 		case "data-oa-preset":
@@ -222,6 +235,10 @@ func platformContentAssetIDs(body string) []int64 {
 // WeChat does not receive the editor stylesheet. Materialize decorations only on the outgoing copy.
 func renderWechatPresets(root *html.Node) {
 	for node := range root.Descendants() {
+		if node.Data == "td" || node.Data == "th" {
+			node.Attr = slices.DeleteFunc(node.Attr, func(attr html.Attribute) bool { return attr.Key == "data-oa-widths" })
+			continue
+		}
 		if node.Type != html.ElementNode || node.Data != "p" && !strings.HasPrefix(node.Data, "h") {
 			continue
 		}
