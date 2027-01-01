@@ -129,7 +129,7 @@ func (o *Operations) readContent(ctx context.Context, tx *sql.Tx, tenant int64, 
 
 func (o *Operations) readTopics(ctx context.Context, tx *sql.Tx, scope TopicScope) error {
 	assigned := map[int64][]ContentPlan{}
-	args := []any{scope.TenantID, scope.UserID}
+	args := []any{scope.TenantID, scope.UserID, scope.Account}
 	for _, p := range o.Plans {
 		if p.TopicID == 0 {
 			continue
@@ -141,7 +141,7 @@ func (o *Operations) readTopics(ctx context.Context, tx *sql.Tx, scope TopicScop
 	}
 	query := `SELECT id,creator_id,title,
  EXISTS(SELECT 1 FROM official_content_plan p WHERE p.tenant_id=t.tenant_id AND p.topic_id=t.id)
- FROM official_topic t WHERE tenant_id=? AND (creator_id=?`
+ FROM official_topic t WHERE tenant_id=? AND ((creator_id=? AND ?='')`
 	if len(assigned) > 0 {
 		query += " OR id IN (?" + strings.Repeat(",?", len(assigned)-1) + ")"
 	}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,19 +16,22 @@ import (
 // TopicScope is built from a freshly verified content editor session.
 type TopicScope struct {
 	TenantID, UserID int64
+	Account          string
 	Bindings         map[string]string
 	CanTakeOver      func(creatorID int64) (bool, error)
 }
 
 type Topic struct {
-	shared    bool          // Includes assignments hidden from this editor.
-	ID        int64         `json:"id,string"`
-	CreatorID int64         `json:"-"`
-	Title     string        `json:"title"`
-	Notes     string        `json:"notes"`
-	Links     []string      `json:"links"`
-	Version   int64         `json:"version,string"`
-	Plans     []ContentPlan `json:"plans"`
+	multiple   bool
+	shared     bool          // Includes assignments hidden from this editor.
+	Manageable bool          `json:"can_manage,omitempty"`
+	ID         int64         `json:"id,string"`
+	CreatorID  int64         `json:"-"`
+	Title      string        `json:"title"`
+	Notes      string        `json:"notes"`
+	Links      []string      `json:"links"`
+	Version    int64         `json:"version,string"`
+	Plans      []ContentPlan `json:"plans"`
 }
 
 type ContentPlan struct {
@@ -65,6 +69,7 @@ type PlanDate struct {
 // VisibleTo never exposes counts or account names from hidden assignments.
 func (t Topic) VisibleTo(scope TopicScope) (Topic, bool) {
 	all := t.Plans
+	t.multiple = t.multiple || len(all) > 1
 	t.shared = t.shared || len(all) > 0
 	t.Plans = []ContentPlan{}
 	for _, p := range all {
@@ -72,7 +77,7 @@ func (t Topic) VisibleTo(scope TopicScope) (Topic, bool) {
 			t.Plans = append(t.Plans, p)
 		}
 	}
-	if t.CreatorID != scope.UserID && len(t.Plans) == 0 {
+	if (scope.Account != "" || t.CreatorID != scope.UserID) && len(t.Plans) == 0 {
 		return Topic{}, false
 	}
 	return t, true
@@ -81,7 +86,10 @@ func (t Topic) VisibleTo(scope TopicScope) (Topic, bool) {
 // CanManage checks takeover only after current branch visibility is known.
 func (t Topic) CanManage(scope TopicScope) (bool, error) {
 	if t.CreatorID == scope.UserID {
-		return len(scope.Bindings) > 0 || (!t.shared && len(t.Plans) == 0), nil
+		if !t.shared && len(t.Plans) == 0 {
+			return true, nil
+		}
+		return slices.ContainsFunc(t.Plans, func(p ContentPlan) bool { return p.Binding != "" && scope.Bindings[p.AppID] == p.Binding }), nil
 	}
 	visible, ok := t.VisibleTo(scope)
 	if !ok || len(visible.Plans) == 0 || scope.CanTakeOver == nil {
@@ -142,7 +150,11 @@ func (s *Service) GetTopic(ctx context.Context, scope TopicScope, id int64) (Top
 		return Topic{}, err
 	}
 	defer tx.Rollback() //nolint:errcheck // read-only
-	return readTopic(ctx, tx, scope, id, "")
+	topic, err := readTopic(ctx, tx, scope, id, "")
+	if err == nil && scope.Account != "" {
+		topic.Manageable, err = topic.CanManage(scope)
+	}
+	return topic, err
 }
 
 func validPlanDate(value string) bool {
@@ -154,6 +166,12 @@ func validPlanDate(value string) bool {
 }
 
 func (s *Service) SaveTopic(ctx context.Context, scope TopicScope, id int64, in TopicInput) (Topic, error) {
+	if len(in.Plans) > 1 {
+		return Topic{}, InputError("每个选题只能属于一个公众号")
+	}
+	if scope.Account != "" && id == 0 && (len(in.Plans) != 1 || in.Plans[0].AppID != scope.Account) {
+		return Topic{}, InputError("请在当前公众号创建选题")
+	}
 	in.Title = strings.TrimSpace(in.Title)
 	if in.Title == "" || len(in.Title) > 1024 || len(in.Notes) > 65535 {
 		return Topic{}, InputError("请检查选题标题和笔记长度")
@@ -199,7 +217,34 @@ func (s *Service) SaveTopic(ctx context.Context, scope TopicScope, id int64, in 
 		if in.Version != current.Version {
 			return Topic{}, ErrRevision
 		}
-		_, err = tx.ExecContext(ctx, "UPDATE official_topic SET title=?,notes=?,links=?,version=version+1 WHERE id=? AND tenant_id=?", in.Title, in.Notes, links, id, scope.TenantID)
+		if len(in.Plans) == 1 {
+			p := in.Plans[0]
+			if scope.Bindings[p.AppID] == "" {
+				return Topic{}, provider.ErrForbidden
+			}
+			if current.shared && !slices.ContainsFunc(current.Plans, func(old ContentPlan) bool { return old.ID == p.ID && old.AppID == p.AppID }) {
+				return Topic{}, ErrRevision
+			}
+		}
+		if current.multiple {
+			// Legacy topics share a row. Move this account's plan, keeping its draft and schedule.
+			if scope.Account == "" || len(current.Plans) != 1 {
+				return Topic{}, InputError("请在具体公众号中编辑该选题")
+			}
+			next, e := s.Jobs.ids.Next(ctx, "official_topic")
+			if e != nil {
+				return Topic{}, e
+			}
+			if _, err = tx.ExecContext(ctx, "INSERT INTO official_topic(id,tenant_id,creator_id,title,notes,links) VALUES(?,?,?,?,?,?)", next, scope.TenantID, current.CreatorID, in.Title, in.Notes, links); err != nil {
+				return Topic{}, err
+			}
+			if _, err = tx.ExecContext(ctx, "UPDATE official_content_plan SET topic_id=? WHERE id=? AND tenant_id=? AND topic_id=?", next, current.Plans[0].ID, scope.TenantID, id); err != nil {
+				return Topic{}, err
+			}
+			id = next
+		} else {
+			_, err = tx.ExecContext(ctx, "UPDATE official_topic SET title=?,notes=?,links=?,version=version+1 WHERE id=? AND tenant_id=?", in.Title, in.Notes, links, id, scope.TenantID)
+		}
 	}
 	if err != nil {
 		return Topic{}, err
@@ -211,7 +256,7 @@ func (s *Service) SaveTopic(ctx context.Context, scope TopicScope, id int64, in 
 	}
 	saved, err := readTopic(ctx, tx, scope, id, "")
 	// A manager can withdraw the last assignment they could see.
-	if errors.Is(err, ErrNotFound) && current.ID != 0 && current.CreatorID != scope.UserID {
+	if errors.Is(err, ErrNotFound) && current.ID != 0 && len(in.Plans) == 1 && in.Plans[0].Withdraw {
 		return Topic{ID: id}, tx.Commit()
 	}
 	if err != nil {

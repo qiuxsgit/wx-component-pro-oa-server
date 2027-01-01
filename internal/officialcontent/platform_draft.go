@@ -216,14 +216,22 @@ func (s *Service) CreatePlatformDraft(ctx context.Context, scope Scope, articles
 }
 
 func (s *Service) insertPlatformDraft(ctx context.Context, w draftAssetWriter, scope Scope, articles []PlatformArticle) (int64, error) {
+	return s.insertWithMeta(ctx, w, scope, articles, nil)
+}
+
+func (s *Service) insertWithMeta(ctx context.Context, w draftAssetWriter, scope Scope, articles []PlatformArticle, source map[string]libraryMeta) (int64, error) {
 	if len(articles) < 1 || len(articles) > 8 {
 		return 0, InputError("每组草稿可保存 1 至 8 篇文章")
 	}
 	articles = slices.Clone(articles)
+	meta := map[string]libraryMeta{}
+	now := time.Now().Unix()
 	assets := make(map[int64]bool)
 	for i := range articles {
 		article := &articles[i]
+		old := source[article.ID]
 		article.ID = rand.Text()
+		meta[article.ID] = libraryMeta{Category: old.Category, Tags: old.Tags, Edited: now}
 		article.ArticleRevision, article.ArticleURL = "", ""
 		if err := s.preparePlatformArticle(ctx, scope, article, assets); err != nil {
 			return 0, err
@@ -233,11 +241,15 @@ func (s *Service) insertPlatformDraft(ctx context.Context, w draftAssetWriter, s
 	if err != nil {
 		return 0, err
 	}
+	library, err := json.Marshal(meta)
+	if err != nil {
+		return 0, err
+	}
 	var id int64
 	err = s.Jobs.ids.Insert(ctx, "official_platform_draft", func(next int64) error {
 		id = next
-		_, err := w.ExecContext(ctx, "INSERT INTO official_platform_draft (id,tenant_id,appid,articles) VALUES (?,?,?,?)",
-			id, scope.TenantID, scope.AppID, raw)
+		_, err := w.ExecContext(ctx, "INSERT INTO official_platform_draft (id,tenant_id,appid,articles,library_meta) VALUES (?,?,?,?,?)",
+			id, scope.TenantID, scope.AppID, raw, library)
 		return err
 	})
 	if err != nil {
@@ -264,7 +276,15 @@ func (s *Service) CopyPlatformDraft(ctx context.Context, scope Scope, id int64, 
 	if len(articles) != len(selected) {
 		return PlatformDraft{}, InputError("请选择当前草稿中的文章")
 	}
-	return s.CreatePlatformDraft(ctx, scope, articles)
+	meta, err := readLibraryMeta(ctx, s.Jobs.db, scope, id)
+	if err != nil {
+		return PlatformDraft{}, err
+	}
+	copyID, err := s.insertWithMeta(ctx, s.Jobs.db, scope, articles, meta)
+	if err != nil {
+		return PlatformDraft{}, err
+	}
+	return s.GetPlatformDraft(ctx, scope, copyID)
 }
 
 func (s *Service) ImportPlatformDraft(ctx context.Context, scope Scope, mediaID, version string, selected []int) (PlatformDraft, error) {

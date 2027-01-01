@@ -120,21 +120,30 @@ func topicScope(c *gin.Context, client *provider.Client) officialcontent.TopicSc
 	for _, a := range op.Accounts {
 		scope.Bindings[a.AppID] = a.Binding
 	}
+	bindings := scope.Bindings
 	if op.Role == "admin" || op.Role == "owner" {
 		scope.CanTakeOver = func(creator int64) (bool, error) {
 			refreshed, err := client.WorkspaceSession(c.Request.Context(), c.Param("tid"), c.GetString("oa.session"), strconv.FormatInt(creator, 10))
 			if err != nil {
 				return false, err
 			}
-			if refreshed.OperatorID != op.OperatorID || !refreshed.CanTakeOver || len(refreshed.Accounts) != len(scope.Bindings) {
+			if refreshed.OperatorID != op.OperatorID || !refreshed.CanTakeOver || len(refreshed.Accounts) != len(bindings) {
 				return false, nil
 			}
 			for _, a := range refreshed.Accounts {
-				if scope.Bindings[a.AppID] != a.Binding {
+				if bindings[a.AppID] != a.Binding {
 					return false, nil
 				}
 			}
 			return true, nil
+		}
+	}
+	if app := c.Query("appid"); app != "" {
+		scope.Account = app
+		binding := scope.Bindings[app]
+		scope.Bindings = map[string]string{}
+		if binding != "" {
+			scope.Bindings[app] = binding
 		}
 	}
 	return scope

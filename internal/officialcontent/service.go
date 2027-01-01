@@ -150,6 +150,41 @@ func (s *Service) ListMaterials(ctx context.Context, appID, kind string, offset,
 	})
 }
 
+// WeChat only pages by type. Search on explicit submission, retaining just the requested page.
+func (s *Service) SearchMaterials(ctx context.Context, appID, kind, query string, offset, count int) (wxopen.OfficialPage, error) {
+	term := strings.ToLower(strings.TrimSpace(query))
+	if term == "" {
+		return s.ListMaterials(ctx, appID, kind, offset, count)
+	}
+	var result wxopen.OfficialPage
+	for start := 0; ; {
+		page, err := s.ListMaterials(ctx, appID, kind, start, 20)
+		if err != nil {
+			return result, err
+		}
+		for _, item := range page.Items {
+			match := strings.Contains(strings.ToLower(item.Name), term)
+			for _, a := range item.Content.Articles {
+				if strings.Contains(strings.ToLower(articleText(a, "title")), term) {
+					match = true
+					break
+				}
+			}
+			if !match {
+				continue
+			}
+			if result.Total >= offset && len(result.Items) < count {
+				result.Items = append(result.Items, item)
+			}
+			result.Total++
+		}
+		start += len(page.Items)
+		if start >= page.Total || len(page.Items) == 0 {
+			return result, nil
+		}
+	}
+}
+
 func (s *Service) GetMaterial(ctx context.Context, appID, kind, mediaID string) (wxopen.OfficialMaterial, error) {
 	if !validMaterial(kind) || mediaID == "" {
 		return wxopen.OfficialMaterial{}, InputError("请选择要查看的素材")

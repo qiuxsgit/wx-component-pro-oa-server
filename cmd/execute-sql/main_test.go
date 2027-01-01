@@ -17,6 +17,13 @@ func TestUpgradeScope(t *testing.T) {
 			order = append(order, "union-identity")
 			return nil
 		}
+		if strings.Contains(script, "library_meta") {
+			if !strings.Contains(script, "information_schema.columns") {
+				t.Fatal("library migration must be repeatable")
+			}
+			order = append(order, "article-library")
+			return nil
+		}
 		if strings.Contains(script, "platform_articles") {
 			if !strings.Contains(script, "information_schema.columns") || !strings.Contains(script, "ALTER TABLE official_draft_push ADD COLUMN platform_articles JSON DEFAULT NULL") {
 				t.Fatal("push snapshots must preserve old pushes and support repeat deployment")
@@ -42,7 +49,7 @@ func TestUpgradeScope(t *testing.T) {
 		}
 		return nil
 	})
-	want := []string{"official_mass_settings", "official_mass_batch", "official_fan", "official_fan_tag", "official_fan_log", "official_analytics_day", "official_image_link", "file-storage", "draft-push", "union-identity", "official_topic", "official_content_plan"}
+	want := []string{"official_mass_settings", "official_mass_batch", "official_fan", "official_fan_tag", "official_fan_log", "official_analytics_day", "official_image_link", "file-storage", "draft-push", "union-identity", "official_topic", "official_content_plan", "article-library"}
 	if err != nil || !reflect.DeepEqual(order, want) {
 		t.Fatal(order, err)
 	}

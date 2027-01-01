@@ -19,10 +19,11 @@ func TestOperationsScope(t *testing.T) {
 		}
 	})
 	scope := TopicScope{TenantID: a.TenantID, UserID: 1, Bindings: map[string]string{a.AppID: "secret", "other": "hidden"}}
-	topic, err := s.SaveTopic(ctx, scope, 0, TopicInput{Title: "A/B", Notes: "private", Plans: []PlanInput{{AppID: a.AppID}, {AppID: "other"}}})
+	topic, err := s.SaveTopic(ctx, scope, 0, TopicInput{Title: "A/B", Notes: "private", Plans: []PlanInput{{AppID: a.AppID}}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	testdb.Exec(t, db, "INSERT INTO official_content_plan(id,tenant_id,topic_id,appid,ownership_binding) VALUES(-923,?,?,?,?)", a.TenantID, topic.ID, "other", "hidden")
 	p, err := s.StartPlan(ctx, scope, topic.Plans[0].ID)
 	if err != nil {
 		t.Fatal(err)

@@ -103,6 +103,7 @@ func (a *API) registerOfficialContent(g *gin.RouterGroup) {
 		}{mass, access.Verified, access.ServiceAccount, caps, aiCapability(ctx)}, err
 	})
 	a.registerPlatformDrafts(register)
+	a.registerArticleLibrary(register)
 	a.registerFans(register)
 	a.registerDelivery(register)
 	a.registerAnalytics(register)
@@ -131,7 +132,7 @@ func (a *API) registerOfficialContent(g *gin.RouterGroup) {
 	}
 	read("/materials", func(c *gin.Context, scope oa.Scope) (any, error) {
 		return list(c, scope, func(ctx context.Context, appID string, offset, count int) (wxopen.OfficialPage, error) {
-			return svc.ListMaterials(ctx, appID, c.Query("type"), offset, count)
+			return svc.SearchMaterials(ctx, appID, c.Query("type"), c.Query("query"), offset, count)
 		})
 	})
 	read("/materials/detail", func(c *gin.Context, scope oa.Scope) (any, error) {

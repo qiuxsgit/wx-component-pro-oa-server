@@ -47,28 +47,25 @@ func TestTopicAssignments(t *testing.T) {
 	if _, err = s.SaveTopic(ctx, a, topic.ID, input); !errors.Is(err, ErrNotFound) {
 		t.Fatal(err)
 	}
-	input.Plans = []PlanInput{{AppID: "a", Date: "2032-02-29"}, {AppID: "b"}}
+	input.Plans = []PlanInput{{AppID: "a"}, {AppID: "b"}}
+	if _, err = s.SaveTopic(ctx, owner, topic.ID, input); err == nil {
+		t.Fatal("shared topic accepted")
+	}
+	input.Plans = []PlanInput{{AppID: "a", Date: "2032-02-29"}}
 	topic, err = s.SaveTopic(ctx, owner, topic.ID, input)
-	if err != nil || len(topic.Plans) != 2 {
-		t.Fatal(topic, err)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if _, err = s.SaveTopic(ctx, owner, topic.ID, input); !errors.Is(err, ErrRevision) {
 		t.Fatal(err)
 	}
-	// The creator opened the editor with A only, then regained B before saving.
-	limited := owner
-	limited.Bindings = map[string]string{"a": "1"}
-	opened, err := s.GetTopic(ctx, limited, topic.ID)
-	if err != nil || len(opened.Plans) != 1 {
-		t.Fatal(opened, err)
-	}
-	input.Version = opened.Version
-	input.Plans = []PlanInput{{AppID: "a", ID: opened.Plans[0].ID}}
-	topic, err = s.SaveTopic(ctx, owner, topic.ID, input)
-	if err != nil || len(topic.Plans) != 2 {
-		t.Fatal("unlisted assignment was lost", topic, err)
-	}
 	input.Version = topic.Version
+	input.Plans = []PlanInput{{AppID: "b"}}
+	if _, err = s.SaveTopic(ctx, owner, topic.ID, input); err == nil {
+		t.Fatal("added second account")
+	}
+	// Simulate an assignment created before account-local topics.
+	testdb.Exec(t, db, "INSERT INTO official_content_plan(id,tenant_id,topic_id,appid,ownership_binding) VALUES(-932,?,?,?,?)", scope.TenantID, topic.ID, "b", "2")
 	av, err := s.GetTopic(ctx, a, topic.ID)
 	if err != nil || len(av.Plans) != 1 || av.Plans[0].AppID != "a" || av.Notes != "共享资料" {
 		t.Fatal(av, err)
@@ -93,8 +90,16 @@ func TestTopicAssignments(t *testing.T) {
 	if _, err = s.SaveTopic(ctx, a, topic.ID, input); !errors.Is(err, ErrRevision) {
 		t.Fatal(err)
 	}
+	a.Account = "a"
+	input.Plans = nil
+	input.Title = "A 独立标题"
+	detached, e := s.SaveTopic(ctx, a, topic.ID, input)
+	if e != nil || detached.ID == topic.ID || len(detached.Plans) != 1 || detached.Plans[0].ID != av.Plans[0].ID {
+		t.Fatal(detached, e)
+	}
+	input.Version = detached.Version
 	input.Plans = []PlanInput{{AppID: "a", ID: av.Plans[0].ID, Withdraw: true}}
-	edited, err := s.SaveTopic(ctx, a, topic.ID, input)
+	edited, err := s.SaveTopic(ctx, a, detached.ID, input)
 	if err != nil || len(edited.Plans) != 0 {
 		t.Fatal(edited, err)
 	}
@@ -194,6 +199,15 @@ func TestCreatorWithoutAccounts(t *testing.T) {
 	shared, err = s.SaveTopic(ctx, admin, shared.ID, TopicInput{Title: "接管", Version: shared.Version})
 	if err != nil {
 		t.Fatal(err)
+	}
+	owner.Bindings = map[string]string{"other": "different"}
+	narrowed := owner
+	narrowed.Account = "other"
+	if restricted, err := s.Overview(ctx, narrowed, []string{"oa.content.manage"}); err != nil || len(restricted.Topics) != 0 {
+		t.Errorf("unexpected topics in account: %v %v", restricted, err)
+	}
+	if _, err = s.SaveTopic(ctx, owner, shared.ID, TopicInput{Title: "旁路修改", Version: shared.Version}); !errors.Is(err, provider.ErrForbidden) {
+		t.Fatalf("creator retained access through another account: %v", err)
 	}
 	owner.Bindings = nil
 	private, err := s.SaveTopic(ctx, owner, 0, TopicInput{Title: "私人"})

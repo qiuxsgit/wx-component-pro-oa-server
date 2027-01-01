@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS official_platform_draft (
     appid VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
     version BIGINT NOT NULL DEFAULT 1,
     articles JSON NOT NULL,
+    library_meta JSON DEFAULT NULL,
     cover_uploads JSON DEFAULT NULL,
     storage_cover_uploads JSON DEFAULT NULL,
     updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),

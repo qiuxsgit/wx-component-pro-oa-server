@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"time"
 
 	"gitee.com/qiuxsgit/wx-component-pro-oa-server/internal/provider"
 )
@@ -193,8 +194,29 @@ func (r *Repository) editPlatformArticle(ctx context.Context, scope Scope, id in
 			expression = "JSON_ARRAY_INSERT(articles, ?, CAST(? AS JSON))"
 		}
 	}
-	args = append(args, scope.TenantID, scope.AppID, id)
-	_, err = tx.ExecContext(ctx, "UPDATE official_platform_draft SET articles="+expression+", version=version+1, updated_at=CURRENT_TIMESTAMP(3)"+where, args...)
+	meta, err := readLibraryMeta(ctx, tx, scope, id)
+	if err != nil {
+		return PlatformDraft{}, err
+	}
+	for _, article := range draft.Articles {
+		m := meta[article.ID]
+		if m.Edited == 0 {
+			m.Edited = draft.UpdatedAt
+		}
+		if article.ID == draft.SavedArticleID {
+			m.Edited = time.Now().Unix()
+		}
+		meta[article.ID] = m
+	}
+	if edit.patch == nil && edit.add == nil {
+		delete(meta, edit.articleID)
+	}
+	metaRaw, err := json.Marshal(meta)
+	if err != nil {
+		return PlatformDraft{}, err
+	}
+	args = append(args, string(metaRaw), scope.TenantID, scope.AppID, id)
+	_, err = tx.ExecContext(ctx, "UPDATE official_platform_draft SET articles="+expression+", library_meta=?, version=version+1, updated_at=CURRENT_TIMESTAMP(3)"+where, args...)
 	if err != nil {
 		return PlatformDraft{}, err
 	}

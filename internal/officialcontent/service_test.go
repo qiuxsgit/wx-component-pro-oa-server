@@ -80,3 +80,21 @@ func TestMaterialDeletionRejectsDisguisedHistoricalArticles(t *testing.T) {
 		t.Fatalf("expected read-only error, got %v", err)
 	}
 }
+
+func TestSearchMaterials(t *testing.T) {
+	calls := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			_, _ = io.WriteString(w, `{"item":[{"name":"活动封面.png","media_id":"one"}],"total_count":2}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"item":[{"name":"开场介绍.mp3","media_id":"two"}],"total_count":2}`)
+	}))
+	defer upstream.Close()
+	svc := New(Deps{Wx: wxopen.NewClient(wxopen.WithBaseURL(upstream.URL)), Tokens: publishTestAccount{}, Profiles: publishTestAccount{}})
+	got, err := svc.SearchMaterials(t.Context(), "wxtest", "voice", "开场", 0, 20)
+	if err != nil || got.Total != 1 || len(got.Items) != 1 || got.Items[0].MediaID != "two" {
+		t.Fatal(got, err)
+	}
+}
