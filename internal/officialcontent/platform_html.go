@@ -19,6 +19,7 @@ var platformColor = regexp.MustCompile(`^(#[0-9a-fA-F]{3,8}|[a-zA-Z]{1,20}|rgba?
 
 var tableWidths = regexp.MustCompile(`^[0-9]{1,2}(\.[0-9]{1,2})?(,[0-9]{1,2}(\.[0-9]{1,2})?)+$`)
 var platformAccent = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
+var codeLanguage = regexp.MustCompile(`^language-[a-zA-Z0-9_.+#-]{1,40}$`)
 var platformBorder = regexp.MustCompile(`^[1-4]px solid (#[0-9a-fA-F]{6}|rgb\([0-9, ]+\))$`)
 
 func publicContentURL(raw string) bool {
@@ -159,6 +160,14 @@ func cleanPlatformAttributes(node *html.Node) {
 			continue
 		}
 		switch attr.Key {
+		case "start":
+			if _, err := strconv.ParseUint(attr.Val, 10, 31); node.Data == "ol" && err == nil {
+				kept = append(kept, attr)
+			}
+		case "class":
+			if node.Data == "code" && node.Parent.Data == "pre" && codeLanguage.MatchString(attr.Val) {
+				kept = append(kept, attr)
+			}
 		case "data-oa-widths":
 			count, _ := strconv.Atoi(platformAttribute(node, "colspan"))
 			if cell && count <= 1000 && count == strings.Count(attr.Val, ",")+1 && tableWidths.MatchString(attr.Val) {
